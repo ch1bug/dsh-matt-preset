@@ -24,7 +24,7 @@
     "link-deps": "node scripts/link-runtime-deps.mjs"
   },
   "dependencies": {
-    "@ch1bug/dsh-handoff": "0.0.1",
+    "@ch1bug/dsh-handoff": "file:vendor/ch1bug-dsh-handoff-0.0.1.tgz",
     "yaml": "^2.6.0"
   },
   "files": [
@@ -34,6 +34,7 @@
     "cordis.patch.yml",
     "presets/*.patch.yml",
     "workflow-gates.yml.example",
+    "vendor",
     "workflow-core.mjs",
     "workflow-body.txt",
     "workflow-component-batch.txt",

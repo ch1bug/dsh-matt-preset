@@ -1,7 +1,7 @@
 # 0021 — handoff 能力迁出本仓：能力归能力仓，策略留本仓
 
-Status: accepted（2026-11-24 grill 拍板；**第一跳（消费方侧）已落地** = 依赖精确锁 + 薄壳 +
-项目级模板覆盖 + 安装器 vendored 依赖；第二跳（tool 行迁出）待做）
+Status: accepted（2026-11-24 grill 拍板；**第一跳（消费方侧）已落地** = 过渡 vendored 分发
+（`file:` tarball）+ 薄壳 + 项目级模板覆盖 + 安装器 vendored 依赖；第二跳（tool 行迁出）待做）
 Grill 记录：工作区 `.scratch/handoff-grill.md`（gitignored，未进仓）
 
 ## Context
@@ -39,7 +39,10 @@ Grill 记录：工作区 `.scratch/handoff-grill.md`（gitignored，未进仓）
 - 能力仓必须自备：运行时锚纪律（从本仓既有做法派生，不另造比较器）、守卫套件、
   发布流程（prepublish 校验）、与 DSH 运行时的 peer/版本矩阵。
 - 本仓变薄，但 handoff 行为依赖新包可用性 → 精确锁版本 + 发布校验 + 未装/版本不符时
-  **响亮失败**（S3：降级必显式声明）。
+  **响亮失败**（S3：降级必显式声明）。**过渡分发（2026-11-24 human 拍板：先不发 npm）**：
+  能力包以 `vendor/` 下的 tarball + `file:` 依赖随本仓分发（`files` 白名单含 `vendor`），
+  tarball 的 sha256 与文件名版本由守卫钉住（防静默换包）；能力仓发布 npm 后把依赖切回
+  精确版本、删除 `vendor/`。
 - 跨仓 tracker 需项目层路由登记（本检出缺席，属环境侧动作）。
 - 迁移中间态存在「壳 + 库」双版本面，第二跳的触发条件须写死（新仓守卫绿 + 本仓
   `--all` 绿 + 一次真实交接跑通），否则会永久停在中间态。
