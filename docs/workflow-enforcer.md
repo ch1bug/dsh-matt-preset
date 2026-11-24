@@ -31,11 +31,32 @@ everywhere, or change `marker:`.
 
 ## What it injects
 
-Thirteen sections, each with its own switch in the per-row config below (the ⚠ line
-has none; the three #71 retro faces share one). The baseline and the grill
-contract re-render on every assembly; the rest fire once and are consumed.
+Thirteen reminders, each with its own switch in the per-row config below (the ⚠
+reminder has none; the three #71 retro faces share one). **Delivery is append-only (#200)**:
+the ONE static `workflow:gates` section is the only content this plugin puts into
+the system prompt; every other reminder is a note handed over on the message
+surface — the **primary channel** is the tool result that armed it
+(`tools/post-execute` → that result's `additionalContexts`), the **fallback
+channel** is an appended `agent/pre-step` message for the reminders no tool can
+carry (text declarations / close-outs, plus the sticky grill contract). A note is
+one-shot: `drain` takes it and clears it; the grill contract is the one sticky
+exception (re-delivered at the fallback seam each step while grill mode lasts).
+
+Why the channel is a contract, not a preference (#200): the provider's prefix
+cache matches the **request prefix** (system + tools + messages), so one changed
+line at the tail of the system prompt invalidates the entire message history
+behind it — the next request re-prefills that history uncached. #200 measured
+this on live sessions: requests whose system prompt had changed collapsed far
+more often and carried almost all uncached tokens (tens of thousands to ~100k
+uncached per collapsed request, versus a few thousand on a normal step), with
+`cacheReadTokens` landing at the prompt's own size. An appended note sits at the
+request tail, so the already-sent prefix stays a cache hit. **Event-driven
+content must never be added to a prompt section** — that is exactly what the
+append-only channels above avoid. The measured numbers and the repro recipe are
+in the ticket's evidence section (#200), not copied here (they drift).
+
 **Seven judge an action** through the structured 判定面 below — the ⚠ high-risk
-line, the ticket close, the ticket create, #71's three retro faces (the
+note, the ticket close, the ticket create, #71's three retro faces (the
 per-ticket 落盘 reminder — armed by a real push **or a real commit**, the
 batch-end aggregation when the batch already carries the `retro:` marker, the
 loud probe-failure report when that file could not be read), and #113's
@@ -49,11 +70,14 @@ there and only there (the text layer is structurally excluded — 宁严勿宽,
 #71/#121); a batch declaration has no tool call at all, so its only possible
 face is the text layer.
 
-- Every prompt assembly gets a short **baseline** reminder (`WORKFLOW GATES`:
+- The **static baseline section** is the only system-prompt content this plugin
+  adds: it is assembled on every request and is byte-for-byte constant for the
+  whole session (#200 AC3), so later requests still hit the prefix cache. It
+  carries a short **`WORKFLOW GATES`** reminder:
   external/destructive actions → report + wait for confirmation; corrections →
   acknowledge + write down; routine actions whitelisted; one issue per session;
   batch mode → the batch-end push follows a batch-end summary confirmed by the
-  human; mid-batch out-of-scope pushes still wait). #181 rides the gate-3
+  human; mid-batch out-of-scope pushes still wait. #181 rides the gate-3
   grading into the same section: **L0 self-decide** (all four — reversible
   with no external side effects, in-ticket scope, an existing repo pattern,
   no gate touched) → decide + record each, list the L0 items at the phase
@@ -65,7 +89,8 @@ face is the text layer.
   workflow body's `DECISION BOUNDARY` gate (docs/adr/0017-attention-economy.md
   §2); the reminder carries only the compact form.
 - A tool call matching the gate list gets a one-shot **⚠ High-risk action**
-  line on the next assembly (consumed after firing), with the judgement made
+  note on that very call's tool result (primary channel, consumed after
+  delivery), with the judgement made
   **structurally** on the call's declared action field (#79 — see 判定面 below).
   For `git push` it adds a CI-verification reminder, with the batch-end
   summary-confirmation flow noted.
@@ -90,12 +115,15 @@ face is the text layer.
   The same numbers are available on demand: the model-invoked **`context_status`**
   tool returns them whenever the agent asks (or the human asks about the window).
 - A grill/triage session (a skill call in the grill family, or a prompt starting
-  `/grill` / `/triage`) gets the **GRILL QUESTION CONTRACT** re-injected on every
-  assembly: one decision per message, status line, four-piece block, time
+  `/grill` / `/triage`) gets the **GRILL QUESTION CONTRACT** re-delivered as a
+  note message at `agent/pre-step` on every step while the mode lasts (the
+  sticky fallback face — a grill session may make no tool call at all): one
+  decision per message, status line, four-piece block, time
   estimate, opt-in batch only on request.
 - A **real push call** (#71) **or a real commit call** (#121; both structured —
-  see 判定面 below) gets a one-shot **Retro candidate — file it now** reminder on
-  the next assembly (consumed after firing, never a second section): run this
+  see 判定面 below) gets a one-shot **Retro candidate — file it now** note on
+  that push's tool result (primary channel; consumed after delivery, never a
+  second note): run this
   session's retro and write the candidates to
   `` `.scratch/retro/<batch>-<session>.md` `` (`<session>` is the 8-hex
   `session-` segment of the session id — not the id's first 8 characters;
@@ -133,7 +161,7 @@ face is the text layer.
   `FALLBACK` line), and when the registry file cannot be read at all the
   aggregation stays due with a `FAILED` line — a probe failure never reads as
   "already aggregated" (D47). The
-  aggregation section itself: run this session's retro first, then
+  aggregation note itself: run this session's retro first, then
   `read EVERY `.scratch/retro/*.md`` written by this batch, `dedupe` (merge the
   same issue and `record its count`), `sort by severity`, and `present it to the
   human ONCE`, each candidate naming its `source ticket / session`; after
@@ -147,7 +175,7 @@ face is the text layer.
   one-shot **Batch-state probe FAILED** report — the loud path for a read failure
   (EISDIR / EACCES / EPERM / IO, `code` named in the text), deliberately distinct
   from `ENOENT` "the file is not there" (the normal not-in-a-batch path). It is
-  pushed **without** a `⚠` prefix — that prefix belongs to the high-risk *action*
+  delivered **without** a `⚠` prefix — that prefix belongs to the high-risk *action*
   gate, and reusing it here would read as a false alarm — and it treats the push
   as the per-ticket landing face (落盘), telling the agent to verify the file by
   hand and re-run the probe rather than assume the batch is unaggregated.
@@ -191,8 +219,9 @@ face is the text layer.
   text rides the batch-declaration reminder because its first trigger IS the
   first batch declaration (Q5, zero new hooks).
 - A command that would **recursively delete a home directory** (#113, structured
-  — see 判定面 below) gets a one-shot **Home-delete candidate** `⚠` reminder on
-  the next assembly (consumed after firing): the target may only ever be a path
+  — see 判定面 below) gets a one-shot **Home-delete candidate** `⚠` note on
+  that call's tool result (primary channel, consumed after delivery): the target
+  may only ever be a path
   **this command created itself** (`mktemp` / `mkdtemp` output) and never one
   re-derived from an environment variable; **`$HOME` and `$PID` are READ-ONLY
   automatic variables in PowerShell**, so `$home = …` is a **non-terminating**
@@ -398,8 +427,8 @@ to cover them.
 > the declared not-covered forms (`git -C/-c … commit` stay inert), the
 > per-session existence guard over the repo's REAL 8-hex short token (a foreign
 > token never suppresses), that a commit never takes the aggregation face, that
-> commit + push in one assembly fires the push face once and the commit landing
-> on the NEXT assembly (the arm is not swallowed), and that all five carriers
+> commit + push in one delivery point fires the push face once and the commit landing
+> on the NEXT delivery point (the arm is not swallowed), and that all five carriers
 > (enforcer doc / batch-state / body / CONTEXT D49 / ADR-0002) name the face and
 > write the landing-only + per-session contract. V36 pins #155's goal-sync
 > checkpoint: the positive (a pause / waiting-on-human declaration fires the
@@ -411,7 +440,7 @@ to cover them.
 > progress text stays silent).
 > V37 pins #49's style-preference layer: the batch-declaration reminder
 > carries the preference contract on the RENDERED text, judged INSIDE the
-> injected section only (two tiers 保守/标准, both excluding push,
+> delivered reminder text only (two tiers 保守/标准, both excluding push,
 > human-write-only with the verbatim-transcribe + echo-back-then-read-only
 > discipline, registration as the human's call, ask-once at the first batch
 > declaration — a drifted sentence inside the reminder reddens even though
@@ -456,7 +485,7 @@ free text.
 config:
   scope: all                     # inject everywhere (default: only where the marker appears)
   marker: ask-matt               # the marker string that scopes injection (default)
-  baseline: true                 # baseline reminder on every assembly (default true)
+  baseline: true                 # the static baseline section in the system prompt (default true)
   grillContract: true            # GRILL QUESTION CONTRACT in grill/triage sessions (default true)
   contextEvidence: true          # measured context line on a fold-in / capacity claim (default true)
   ticketClosedCheck: true        # fresh-subagent spot check after a ticket close (default true)
@@ -482,9 +511,14 @@ config:
 
 - Depends on the `yaml` package resolvable from the plugin (user-owned dir,
   e.g. `~/.dsh/node_modules`): `npm install --prefix ~/.dsh yaml`.
-- Hooks: `session/event` (`tool/call`) + `system-prompt/assemble` (prepend).
-  A filter bug degrades to no-reminder, never breaks a request. The same hook
-  also arms the **text-layer** observations — the batch declaration (#71) and
-  the goal-sync checkpoint (#155) join `foldIntent` / `batchClose` there;
-  that is the only text-layer arming face in this
-  plugin, and it never decides a push (see 判定面).
+- Hooks: `session/event` (arming: `tool/call` + the text-layer observations),
+  `tools/post-execute` (primary delivery — the note rides the arming call's own
+  result), `agent/pre-step` (fallback delivery for text-triggered reminders and
+  the sticky grill contract), and `system-prompt/assemble` (the ONE static
+  `workflow:gates` section + the scope probe that records the marker verdict).
+  The delivery semantics live in `lib/prompt-notes.mjs` (`createNoteQueue` /
+  `installNoteDelivery`) ONCE and are shared with lang-enforcer. A filter bug
+  degrades to no-reminder, never breaks a request. The text-layer arming face
+  (the batch declaration #71 and the goal-sync checkpoint #155 join
+  `foldIntent` / `batchClose` there) is the only possible face for declarations,
+  and it never decides a push (see 判定面).

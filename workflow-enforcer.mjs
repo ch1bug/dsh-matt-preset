@@ -28,13 +28,25 @@
  * (extra/drop). Injection is reminder-only — nothing is intercepted; the
  * human stays in the loop.
  *
- * Hooks (agent-loop / system-prompt seams):
+ * Hooks (agent-loop / message-channel seams) — the CHANNEL is #200's contract:
  *   - `session/event` (type `tool/call`) — remember the latest raw call per
- *     session (matching needs the agent's cwd, which only the assemble hook
- *     has).
- *   - `system-prompt/assemble` (prepend) — resolve gates for this agent,
- *     match the remembered call, and inject one `workflow:gates` section:
- *     baseline + the matched high-risk call (consumed, so it fires once).
+ *     session and arm the structured faces (gates, ticket lifecycle, retro,
+ *     home-delete). Arming is only a WeakMap write; nothing is injected here.
+ *   - `tools/post-execute` (primary delivery) — the armed reminders become ONE
+ *     note appended to THIS call's `additionalContexts` (the delivery semantics
+ *     live in `lib/prompt-notes.mjs`, never re-implemented here). The arming
+ *     call's own result carries its reminder, so the timing equals the old
+ *     immediate injection — without touching the request prefix.
+ *   - `agent/pre-step` (fallback delivery) — ONE appended user message for the
+ *     reminders no tool can carry (text declarations / close-outs, plus the
+ *     sticky grill contract), and the safety net for a step with no tool call.
+ *   - `system-prompt/assemble` — contributes the ONE static `workflow:gates`
+ *     section (baseline only). Its text must stay byte-for-byte constant for a
+ *     session: a system-prompt tail that changes invalidates the whole message
+ *     prefix in the provider's prefix cache (#200 measured cacheRead collapsing
+ *     to the prompt's own ~19k tokens, ~97k uncached per request). Event-driven
+ *     content NEVER belongs here — those reminders ride the append-only
+ *     channels above, whose append leaves the already-sent prefix untouched.
  *
  * Gate matching is STRUCTURED (#79): the judgement reads a declared ACTION
  * field (shell tools → `arguments.command`; `plugin_manager` →
@@ -139,6 +151,10 @@
 import { readdir, readFile } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+// #200: the single delivery面 for per-event reminders (queue + the two
+// append-only seams). Shared with lang-enforcer: the delivery semantics exist
+// in exactly one module.
+import { createNoteQueue, installNoteDelivery } from './lib/prompt-notes.mjs'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'workflow-enforcer'
@@ -179,34 +195,34 @@ export const DEFAULT_GATES = {
   ],
 }
 
-/** Latest raw tool call per session, consumed by the next assemble. */
+/** Latest raw tool call per session, consumed at the next note-delivery point. */
 const lastCall = new WeakMap()
 
 /** Sessions whose latest assistant text shows intent to fold in a related
- * ticket (并入/关联/一并/顺带…). Armed by the event hook, consumed by the
- * next assemble, which then attaches the measured context evidence so the
- * human can verify the claim. */
+ * ticket (并入/关联/一并/顺带…). Armed by the event hook, consumed at the
+ * next note-delivery point, which then attaches the measured context evidence
+ * so the human can verify the claim. */
 const foldIntent = new WeakMap()
 
 /** Sessions that just closed a ticket (`gh issue close`, or the declared
  * `gh api … state=closed` face). Armed by the tool/call event hook on the
- * call's structured action surface (#82), consumed by the next assemble, which
+ * call's structured action surface (#82), consumed at the next note-delivery point, which
  * then nudges ONE fresh-subagent quality spot check: self-assessment runs
  * in the same context it would be judging, so it cannot see its own
  * degradation (O5). */
 const ticketClosed = new WeakMap()
 
 /** Sessions that just CREATED a ticket (`gh issue create`). Armed by the
- * tool/call event hook on the same structured surface (#82), consumed by the
- * next assemble, which then reminds the agent that a new ticket is its own
- * session's work (D20) — never chain it into the current session (observed:
- * #498 session built+fixed+closed #517 inline while its own ticket #498 was
- * still open). */
+ * tool/call event hook on the same structured surface (#82), consumed at the
+ * next note-delivery point, which then reminds the agent that a new ticket is
+ * its own session's work (D20) — never chain it into the current session
+ * (observed: #498 session built+fixed+closed #517 inline while its own ticket
+ * #498 was still open). */
 const ticketCreated = new WeakMap()
 
 /** Sessions whose latest assistant text reports a batch ticket close-out
  * ("本地闭环完成/本会话收尾"). Armed by the text/assistant event hook,
- * consumed by the next assemble: when `.scratch/batch-state.md` exists in
+ * consumed at the next note-delivery point: when `.scratch/batch-state.md` exists in
  * the agent's cwd and names a successor, remind the agent to AUTO-HANDOFF
  * instead of stopping to wait for "开下一票" (observed: #500 session closed
  * its ticket, knew #501 was next, and still waited 9 min for the human to
@@ -215,7 +231,7 @@ const batchClose = new WeakMap()
 
 /** Sessions whose latest assistant text declares a pause / waiting-on-human /
  * close-out checkpoint (#155). Armed by the same text event that arms
- * `batchClose`, consumed by the next assemble, which then attaches the
+ * `batchClose`, consumed at the next note-delivery point, which then attaches the
  * goal-state check reminder: sync the goal + task list in the same turn,
  * report a tool rejection honestly, never mark complete when unfinished. */
 const goalSync = new WeakMap()
@@ -224,23 +240,24 @@ const goalSync = new WeakMap()
  * the grill family (grilling / grill-with-docs / grill-me / triage) or by
  * user/inbox text containing a /grill or /triage prompt prefix. Sticky for
  * the session — interviews span many turns and the question shape decays
- * like any soft prose, so the contract is re-injected on every assembly
- * (one issue per session keeps a session inside one phase anyway). */
+ * like any soft prose, so the contract is re-pushed at every step's fallback
+ * delivery (`agent/pre-step`, one issue per session keeps a session inside one
+ * phase anyway). Sticky state therefore stays a repeatable note, not one-shot. */
 const grillMode = new WeakMap()
 
 /** Sessions whose latest call was a REAL push (#71) — armed by the tool/call
- * hook on the push trigger's structured surface, consumed by the next
- * assemble, which then injects the retro reminder inside the SAME
- * `workflow:gates` section as the ⚠ line: one assemble, one shot, no extra
- * section and no repeat. ONE armed state covers both faces — whether this push
+ * hook on the push trigger's structured surface, consumed at the next
+ * note-delivery point, which then queues the retro reminder as a NOTE (the
+ * delivery seams live in lib/prompt-notes.mjs): one delivery, one shot, no
+ * repeat. ONE armed state covers both faces — whether this push
  * is a per-ticket 落盘 or the batch-end 聚合 depends on `.scratch/batch-state.md`
- * at CONSUME time (see `reminderText`), because the arming hook is
+ * at CONSUME time (see `reminderNotes`), because the arming hook is
  * fire-and-forget and cannot await a file read. */
 const retroPush = new WeakMap()
 
 /** Sessions whose latest call was a REAL commit (#121) — armed by the tool/call
  * hook on the commit trigger's structured surface (`RETRO_TRIGGER.commit`),
- * consumed by the next assemble, which then injects the per-ticket 落盘
+ * consumed at the next note-delivery point, which then injects the per-ticket 落盘
  * reminder.
  *
  * SEPARATE from `retroPush` on purpose: the consume semantics differ. A push
@@ -248,8 +265,9 @@ const retroPush = new WeakMap()
  * aggregation) and consumes once per push; a commit can only ever LAND, and it
  * lands at most once per SESSION — the consume guard is an existence check for
  * `.scratch/retro/*-<session token>.md` (no parsing, per the ticket). When a
- * push arms in the SAME assembly, the push face consumes first and this arm is
- * deliberately left alone: it fires on the NEXT assembly. Swallowing it would
+ * push arms in the SAME delivery point, the push face consumes first and this
+ * arm is deliberately left alone: it fires at the NEXT delivery point.
+ * Swallowing it would
  * drop material, because the batch-end aggregation text does NOT carry the
  * "WRITE the candidates" instruction (only the landing face does). A commit is
  * routine (local, reversible, D21), so this is a MATERIAL reminder, never a
@@ -258,17 +276,26 @@ const retroCommit = new WeakMap()
 
 /** Sessions where the human has declared a batch (#71) — armed by the TEXT
  * event hook (a declaration has no tool call; see `RETRO_TRIGGER`),
- * consumed by the next assemble, which then injects the batch-state
+ * consumed at the next note-delivery point, which then injects the batch-state
  * initialization reminder pointing at `docs/batch-state.md`. Per-session
  * one-shot: the declaration is an opening move, not a checkpoint to re-nag
- * on every assembly (the same one-shot shape as `batchClose`). */
+ * on every delivery (the same one-shot shape as `batchClose`). */
 const batchDeclared = new WeakMap()
 
 /** Sessions whose latest call matched the home-delete face (#113) — armed by the
- * tool/call hook on that face's structured surface, consumed by the next
- * assemble, which then injects the one-shot reminder inside the SAME
- * `workflow:gates` section (one assemble, one shot, no extra section). */
+ * tool/call hook on that face's structured surface, consumed at the next
+ * note-delivery point, which then queues the one-shot home-delete note (the
+ * `workflow:gates` section itself stays static). */
 const homeDelete = new WeakMap()
+
+/** Per-session workflow-persona verdict, recorded by the static
+ * `system-prompt/assemble` hook — the only place the assembled persona is
+ * visible. It is per-MOUNT (created in `apply`), not module state: a mount's
+ * producers may only consume the reminders of sessions IT assembled for, so a
+ * second mounted instance of this module (the test harness mounts several, and
+ * a profile may too) cannot act on another instance's scope verdict. The
+ * remaining armed-state WeakMaps stay module-level on purpose — they are keyed
+ * by session and consumed only by the instance whose scope check passed. */
 
 /** Skill-tool names that put a session into grill/triage interview mode. */
 const GRILL_SKILL_NAMES = ['grilling', 'grill-with-docs', 'grill-me', 'triage']
@@ -1420,12 +1447,18 @@ function sanitizePrompt(text) {
   return String(text).replace(/\{\{/g, '[[').replace(/\}\}/g, ']]')
 }
 
-/** Every section `reminderText` can emit, as documentation metadata: the MARKER
+/** Every reminder this plugin can emit, as documentation metadata: the MARKER
  * phrase `docs/workflow-enforcer.md`「What it injects」must name, and the config
  * knob that switches it off (`null` = always on when it matches). One
  * declaration, so the user-facing list and the code cannot drift silently — the
  * #54-era list had lost the ticket nudges, the fold-in evidence and the grill
- * contract, and the per-row config block was missing seven knobs; V24 pins it. */
+ * contract, and the per-row config block was missing seven knobs; V24 pins it.
+ *
+ * #200: the delivery CHANNEL is now the message surface for every entry except
+ * `baseline` — only the baseline still rides `system-prompt/assemble` (the one
+ * static section). The table stays the single source of the marker/knob
+ * documentation either way; the wording below says "reminder", not "section",
+ * because a reminder is a note now. */
 export const INJECTIONS = [
   { id: 'baseline', marker: 'WORKFLOW GATES', config: 'baseline' },
   { id: 'high-risk', marker: 'High-risk action', config: null },
@@ -1455,20 +1488,25 @@ export const INJECTIONS = [
   { id: 'goal-sync', marker: 'GOAL STATE CHECK', config: 'goalSyncCheck' },
 ]
 
-/** The reminder section text for one request, or null when nothing applies. */
-async function reminderText(agent, config, ctx, assembled) {
-  // Scope: by default inject only where the ask-matt workflow persona is
-  // present (the marker is found in the assembled sections). The bundle is
-  // installed globally via `dsh plugin add`, so this keeps minimal/code/…
-  // sessions untouched without needing a reliable preset id on the session.
-  if (config.scope !== 'all') {
-    const marker = config.marker ?? 'ask-matt'
-    const texts = (assembled?.sections ?? []).map(section => section?.text ?? '').join('\n')
-    if (!texts.includes(marker)) return null
-  }
+/** The NOTE text for one delivery point, or null when nothing is armed.
+ *
+ * #200: this is the message-channel producer — `apply` calls it inside the
+ * `tools/post-execute` / `agent/pre-step` delivery listeners and pushes the
+ * result onto the shared note queue. Baseline is deliberately NOT here: it is
+ * the static `workflow:gates` section assembled once per request. Everything
+ * else is one-shot armed state consumed from the WeakMaps above.
+ *
+ * `includeGrill` marks the fallback channel: the sticky grill contract is
+ * re-pushed once per step at `agent/pre-step`, never attached to a tool result
+ * (a grill session may make no tool calls at all).
+ *
+ * The scope verdict is the one recorded by this mount's static assemble hook; a
+ * reminder armed before the first request (a user/message declaration) is still
+ * dropped correctly here, once the persona is known. */
+async function reminderNotes(agent, config, ctx, includeGrill, inScope) {
+  if (config.scope !== 'all' && inScope.get(agent.session) !== true) return null
   const parts = []
-  if (config.baseline !== false) parts.push(baselineText())
-  if (grillMode.get(agent.session) === true && config.grillContract !== false) {
+  if (includeGrill && grillMode.get(agent.session) === true && config.grillContract !== false) {
     parts.push(grillContractText())
   }
   const call = lastCall.get(agent.session)
@@ -1580,10 +1618,10 @@ async function reminderText(agent, config, ctx, assembled) {
     // Which face this push gets is decided HERE, from `.scratch/batch-state.md`
     // in the agent's cwd — NOT at arm time. `session/event` is fire-and-forget
     // (the emitter never awaits a listener), so an async file read inside the
-    // arming hook would land after the very assembly meant to consume it;
-    // `reminderText` is already async and the assemble hook is awaited, so the
-    // read belongs here. The marker is read from the FILE, which is what makes
-    // the 每批至多一次 suppression hold ACROSS SESSIONS.
+    // arming hook would land after the very delivery point meant to consume it;
+    // `reminderNotes` is already async and the delivery listeners await it, so
+    // the read belongs here. The marker is read from the FILE, which is what
+    // makes the 每批至多一次 suppression hold ACROSS SESSIONS.
     const probe = await probeBatchState(agentCwd(agent))
     // A FAILED probe is reported loudly and then treated as the landing face.
     // It must never be flattened into "no marker": deciding the batch-end face
@@ -1737,8 +1775,15 @@ async function reminderText(agent, config, ctx, assembled) {
 export function apply(ctx, config = {}) {
   const cfg = { ...config }
 
-  // Remember the latest raw tool call per session; matching happens on the
-  // next assemble (where the agent's cwd is available).
+  // #200: the ONE note queue + delivery面 shared with lang-enforcer. The
+  // semantics (append-only channels, drain-on-delivery, "[workflow-note]"
+  // prefix) live in lib/prompt-notes.mjs — never re-implemented here.
+  const notes = createNoteQueue()
+  // Per-mount scope verdict (see the comment at the producer's scope check).
+  const inScope = new WeakMap()
+
+  // Remember the latest raw tool call per session; gate/nudge matching happens
+  // at the next note-delivery point (where the agent's cwd is available).
   ctx.on('session/event', (session, event) => {
     if (event?.type !== 'tool/call') return
     const data = event.data ?? {}
@@ -1780,10 +1825,11 @@ export function apply(ctx, config = {}) {
       // `session/event` is a fire-and-forget notification: the emitter does NOT
       // await an async listener, so the WeakMap must be written SYNCHRONOUSLY,
       // before this callback returns — a read awaited inside the hook lands
-      // after the assemble that was supposed to consume it (measured: the ⚠ line
-      // fired while both retro branches stayed silent). The marker is therefore
-      // resolved at CONSUME time instead, where `reminderText` is already async
-      // and has the agent's cwd; arm BOTH here and let the assembly pick.
+      // after the delivery point that was supposed to consume it (measured: the
+      // ⚠ line fired while both retro branches stayed silent). The marker is
+      // therefore resolved at CONSUME time instead, where `reminderNotes` is
+      // already async and has the agent's cwd; arm BOTH here and let the
+      // delivery seam pick.
       retroPush.set(session, true)
     }
     // Commit-triggered retro landing (#121): a REAL commit arms the per-ticket
@@ -1801,7 +1847,7 @@ export function apply(ctx, config = {}) {
 
   // Arm context evidence: assistant fold-in claims AND user assessments of
   // context capacity ("上下文容量怎么样", "评估能否并入") both arm the next
-  // assembly, so the measured numbers are present while the model estimates.
+  // note, so the measured numbers are present while the model estimates.
   // Also arm the batch close-out nudge when assistant text reports a ticket
   // done in a batch (checked against batch-state.md at consume time).
   ctx.on('session/event', (session, event) => {
@@ -1840,7 +1886,7 @@ export function apply(ctx, config = {}) {
     // inverse of the push trigger, which is judged on the action surface and
     // structurally excludes this layer). Keywords are matched as substrings over
     // the assembled text, the same shape as `BATCH_CLOSE_KEYWORDS`; the
-    // reminder is injected whether or not `.scratch/batch-state.md` exists yet,
+    // reminder is queued whether or not `.scratch/batch-state.md` exists yet,
     // because creating it is precisely the declaration's job (an initialization
     // reminder gated on the file already existing would never fire once).
     if (RETRO_TRIGGER.batchDeclare.words.some(kw => text.includes(kw.toLowerCase()))) batchDeclared.set(session, true)
@@ -1875,18 +1921,59 @@ export function apply(ctx, config = {}) {
     },
   })
 
-  // Inject the reminder section on every prompt assembly.
+  // ── #200 delivery: reminder notes ride the message channels. The delivery
+  // listeners are registered FIRST on purpose: in a cordis waterfall the first
+  // listener is OUTERMOST, and the shared delivery listener drains the queue
+  // AFTER its downstream chain — so the producer hooks below (registered after
+  // it, hence inner) fill the queue before delivery drains it.
+  installNoteDelivery(ctx, notes, { logger: ctx.logger(name) })
+
+  /** Turn the armed state into ONE note for this delivery point. Runs inside
+   * the delivery listener's `next()`; a bug here must never fail the tool
+   * result or brick the step (the same containment the old assemble hook had). */
+  const produceNotes = async (agent, includeGrill) => {
+    if (agent === undefined || agent.session === undefined) return
+    try {
+      const text = await reminderNotes(agent, cfg, ctx, includeGrill, inScope)
+      if (text !== null) notes.push(agent, text)
+    } catch (error) {
+      ctx.logger(name).warn(String(error?.stack ?? error))
+    }
+  }
+  // Primary channel: arming events are tool calls, so the reminder rides the
+  // arming call's own result. The sticky grill contract is NOT re-pushed here
+  // (it is the fallback channel's, once per step — see below).
+  ctx.on('tools/post-execute', async (exec, _result, next) => {
+    await produceNotes(exec?.agent, false)
+    return next()
+  })
+  // Fallback channel: the reminders no tool can carry (declarations /
+  // close-outs / grill contract) — and the safety net for a step with no call.
+  ctx.on('agent/pre-step', async (payload, next) => {
+    await produceNotes(payload?.agent, true)
+    return next()
+  })
+
+  // ── The ONE static section (#200 AC3). Baseline only: its text is constant
+  // for the whole session, so every request after the first still hits the
+  // provider's prefix cache. Event-driven content must NEVER be added here.
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembled = await next() // downstream errors propagate untouched
     const agent = context.agent
     if (agent === undefined || agent.session === undefined) return assembled
     try {
-      const text = await reminderText(agent, cfg, ctx, assembled)
-      if (text === null) return assembled
       const sections = Array.isArray(assembled.sections) ? assembled.sections : []
+      const marker = cfg.marker ?? 'ask-matt'
+      // Scope: only where the ask-matt workflow persona is present (recorded for
+      // the note producers — the bundle is installed globally, so minimal/code/…
+      // sessions must stay untouched without needing a reliable preset id).
+      const scope = cfg.scope === 'all'
+        || sections.map(section => section?.text ?? '').join('\n').includes(marker)
+      inScope.set(agent.session, scope)
+      if (!scope || cfg.baseline === false) return assembled
       return {
         ...assembled,
-        sections: [...sections, { name: 'workflow:gates', order: 95, text }],
+        sections: [...sections, { name: 'workflow:gates', order: 95, text: baselineText() }],
       }
     } catch (error) {
       // A filter bug must never brick every request of a session.

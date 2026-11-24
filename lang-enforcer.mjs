@@ -20,11 +20,23 @@
  *       note: |
  *         ⚠ lang:rust — …
  *
- * Injection points (same seams as workflow-enforcer):
- *   - `session/event` (type `tool/call`) — remember the latest raw call.
- *   - `system-prompt/assemble` (prepend) — resolve packs for the agent's cwd,
- *     inject one `lang:<language>` section: session baseline + matched
- *     trigger notes (consumed, so each fires once per matching call).
+ * Delivery (#200 — reminders NEVER enter the system prompt):
+ *   - Session baseline: queued once on first detection, delivered as a note
+ *     message at the next `agent/pre-step` (fallback channel).
+ *   - Trigger notes (`\\.rs` edit / cargo output / Cargo.toml change): judged on
+ *     the call that JUST ran inside `tools/post-execute`, so the note rides
+ *     that very tool result (main channel).
+ *   Both channels are implemented ONCE in `lib/prompt-notes.mjs`
+ *   (`createNoteQueue` / `installNoteDelivery`); this plugin only decides WHY
+ *   and WHEN a note is queued. Consume-once semantics are the queue's: drain
+ *   takes the note and clears it, exactly like the old one-shot section.
+ *
+ *   The only `system-prompt/assemble` listener left is a READ-ONLY scope probe
+ *   (see `inScope`): it records whether the assembled prompt carries the matt
+ *   marker and returns the assembly untouched. Nothing conditional may ever be
+ *   added to a section again — a section that appears/disappears mid-session
+ *   restarts prefix-cache prefill for the whole conversation (#200 evidence:
+ *   cacheReadTokens collapsing to the system-prompt size on every change).
  *
  * Scope: by default only where the ask-matt persona is present (same marker
  * guard as workflow-enforcer). Project override: `lang-gates.yml` in the repo
@@ -33,11 +45,13 @@
 import { access, readFile, readdir } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { parse as parseYaml } from 'yaml'
+import { createNoteQueue, installNoteDelivery } from './lib/prompt-notes.mjs'
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'lang-enforcer'
 
-/** The prompt registry this plugin contributes to. */
+/** Declared so the plugin only activates in a prompt-assembly stack (the
+ *  assemble listener below is a read-only probe — it contributes no section). */
 export const inject = ['systemPrompt']
 
 /** The agent's working directory (0.2.0-rc runtimes put cwd on the session
@@ -45,13 +59,14 @@ export const inject = ['systemPrompt']
  * workflow-enforcer.mjs). */
 const sessionCwd = (agent) => agent?.session?.header?.cwd ?? agent?.session?.meta?.cwd
 
-/** Latest raw tool call per session, consumed by the next assemble. */
-const lastCall = new WeakMap()
+/** Whether this session's assembled prompt carried the matt marker (read-only
+ *  probe below; the ONLY thing the assemble listener records). */
+const markerSeen = new WeakMap()
 
 /** Positive language detection is cached per session (re-checked while null). */
 const detected = new WeakMap()
 
-/** Languages whose baseline was already injected (session-once). */
+/** Languages whose baseline was already queued (session-once by default). */
 const baselined = new WeakMap()
 
 /** Load one pack file; returns null (with a logged warning) on bad shape. */
@@ -124,61 +139,80 @@ async function resolvePacks(agent, packs, logger) {
   return hits
 }
 
-/** renderPrompt treats `{{…}}` as prompt-variable references; neutralize at
- * the single choke point (same convention as workflow-enforcer). */
-function sanitizePrompt(text) {
+/** Model-facing text is shown verbatim; neutralize `{{…}}` anyway so a pack
+ *  note can never be mistaken for a prompt-variable reference (same convention
+ *  as workflow-enforcer). */
+function sanitizeNote(text) {
   return String(text).replace(/\{\{/g, '[[').replace(/\}\}/g, ']]')
 }
 
-/** The reminder section text for one request, or null when nothing applies. */
-async function reminderText(agent, config, packs, logger, ctx, assembled) {
-  // Scope guard: only sessions carrying the matt persona marker (defensive —
-  // the bundle may be mounted more widely than this preset).
-  if (config.scope !== 'all') {
-    const marker = config.marker ?? 'ask-matt'
-    const texts = (assembled?.sections ?? []).map(section => section?.text ?? '').join('\n')
-    if (!texts.includes(marker)) return null
-  }
+/** Scope guard: `scope: 'all'` opts out; otherwise the assembled prompt must
+ *  carry the matt marker (defensive — the bundle may be mounted more widely).
+ *  `markerSeen` is written ONLY by the read-only assemble probe in `apply`. */
+function inScope(agent, config) {
+  if (config.scope === 'all') return true
+  return agent?.session !== undefined && markerSeen.get(agent.session) === true
+}
 
+/** Packs active for this agent: scope + project gates + detect files resolved. */
+async function activePacks(agent, config, packs, logger) {
+  if (!inScope(agent, config)) return { hits: [], gates: null }
   const cwd = sessionCwd(agent)
+  if (!cwd || packs.length === 0) return { hits: [], gates: null }
+  const hits = await resolvePacks(agent, packs, logger)
+  if (hits.length === 0) return { hits: [], gates: null }
   const gates = await projectGates(cwd, config.gatesFile)
   const disabled = gates?.disable ?? []
-  const hits = (await resolvePacks(agent, packs, logger))
-    .filter(pack => !disabled.includes(pack.language))
-  if (hits.length === 0) return null
+  return { gates, hits: hits.filter(pack => !disabled.includes(pack.language)) }
+}
 
+/** Queue the session baseline once (per session by default; every-turn mode
+ *  re-arms on every step as before). Delivery is the fallback channel. */
+async function armBaseline(agent, config, packs, logger, queue) {
+  if (agent?.session === undefined) return
+  const { hits, gates } = await activePacks(agent, config, packs, logger)
+  if (hits.length === 0) return
+  if (config.baseline === false || gates?.baselineOff) return
+  const candidates = hits.filter(pack => pack.baseline.trim() !== '')
+  if (candidates.length === 0) return
+  const seen = baselined.get(agent.session) ?? new Set()
+  const fresh = config.baselineMode === 'every-turn'
+    ? candidates
+    : candidates.filter(pack => !seen.has(pack.language))
+  if (fresh.length === 0) return
+  for (const pack of fresh) seen.add(pack.language)
+  baselined.set(agent.session, seen)
+  queue.push(agent, sanitizeNote(
+    `[lang:${fresh.map(p => p.language).join('+')}]\n\n${fresh.map(p => p.baseline.trim()).join('\n\n')}`,
+  ))
+}
+
+/** Judge the call that JUST ran; the queued note rides this same tool result.
+ *  Matching stays result-agnostic (the old session/event face never looked at
+ *  the result either): a `.rs` edit that failed still points at the skills. */
+async function armTriggers(exec, config, packs, logger, queue) {
+  const agent = exec?.agent
+  if (agent?.session === undefined) return
+  const { hits } = await activePacks(agent, config, packs, logger)
+  if (hits.length === 0) return
+  let args = exec.arguments
+  if (typeof args === 'string') {
+    try { args = JSON.parse(args) } catch { args = {} }
+  }
+  const surface = JSON.stringify({ name: exec.name, arguments: args ?? {} })
   const parts = []
-
-  // Baseline: session-once by default; every-turn only on explicit config.
-  const baselinedSet = baselined.get(agent.session) ?? new Set()
-  const wantBaseline = config.baselineMode !== 'every-turn'
-    ? hits.some(p => !baselinedSet.has(p.language))
-    : true
-  if (config.baseline !== false && !gates?.baselineOff && wantBaseline) {
-    for (const pack of hits) {
-      if (config.baselineMode !== 'every-turn') baselinedSet.add(pack.language)
-      if (pack.baseline) parts.push(pack.baseline.trim())
-    }
-    baselined.set(agent.session, baselinedSet)
-  }
-
-  // Trigger notes: consume the latest call first (fires once per call, matched
-  // or not — same semantics as workflow-enforcer).
-  const call = lastCall.get(agent.session)
-  if (call !== undefined) {
-    lastCall.delete(agent.session)
-    const surface = JSON.stringify(call)
-    for (const pack of hits) {
-      for (const trigger of pack.triggers) {
-        if (trigger.re.test(surface)) parts.push(trigger.note.trim())
-      }
+  const languages = new Set()
+  for (const pack of hits) {
+    for (const trigger of pack.triggers) {
+      if (!trigger.re.test(surface)) continue
+      parts.push(trigger.note.trim())
+      languages.add(pack.language)
     }
   }
-
-  const language = hits.map(p => p.language).join('+')
-  return parts.length > 0
-    ? sanitizePrompt(`[lang:${language}]\n\n${parts.join('\n\n')}`)
-    : null
+  if (parts.length === 0) return
+  queue.push(agent, sanitizeNote(
+    `[lang:${[...languages].join('+')}]\n\n${parts.join('\n\n')}`,
+  ))
 }
 
 /** Register the hooks once per standing mount. */
@@ -190,38 +224,54 @@ export function apply(ctx, config = {}) {
   const logger = ctx.logger(name)
   const packsReady = loadPacks(packsDir, logger)
 
-  // Remember the latest raw tool call per session; matching happens on the
-  // next assemble (where the agent's cwd is available).
-  ctx.on('session/event', (session, event) => {
-    if (event?.type !== 'tool/call') return
-    const data = event.data ?? {}
-    let args = data.arguments
-    if (typeof args === 'string') {
-      try { args = JSON.parse(args) } catch { args = {} }
-    }
-    lastCall.set(session, { name: data.name, arguments: args ?? {} })
-  })
+  // Shared note channel (#200): the delivery seams live ONLY in
+  // lib/prompt-notes.mjs. Registered FIRST so its post-execute / pre-step
+  // handlers are the OUTERMOST wrappers — our arm handlers below run inside
+  // their `next()`, i.e. the note is queued BEFORE the delivery handler drains.
+  // That ordering is what makes a trigger note ride the very tool result whose
+  // call armed it (and lets the baseline leave in the same pre-step).
+  const queue = createNoteQueue()
+  installNoteDelivery(ctx, queue, { logger })
 
-  // Inject the lang section on every prompt assembly, AFTER the workflow
-  // gates section (order 95) — knowledge is subordinate to process.
+  // Read-only scope probe: record the marker, return the assembly UNTOUCHED.
+  // This is the plugin's only system-prompt listener; it never adds a section
+  // — sections must stay byte-identical for the whole session (#200 AC1/AC3).
   ctx.on('system-prompt/assemble', async (_assembly, context, next) => {
     const assembled = await next() // downstream errors propagate untouched
-    const agent = context.agent
-    if (agent === undefined || agent.session === undefined) return assembled
+    try {
+      const agent = context?.agent
+      if (agent?.session === undefined) return assembled
+      if (markerSeen.get(agent.session) === true) return assembled
+      const marker = cfg.marker ?? 'ask-matt'
+      const texts = (assembled?.sections ?? []).map(section => section?.text ?? '').join('\n')
+      if (texts.includes(marker)) markerSeen.set(agent.session, true)
+    } catch (error) {
+      logger.warn(String(error?.stack ?? error))
+    }
+    return assembled
+  }, { prepend: true })
+
+  // Fallback channel: the baseline leaves as a note message before this step.
+  ctx.on('agent/pre-step', async (payload, next) => {
     try {
       const packs = await packsReady
-      if (packs.length === 0) return assembled
-      const text = await reminderText(agent, cfg, packs, logger, ctx, assembled)
-      if (text === null) return assembled
-      const sections = Array.isArray(assembled.sections) ? assembled.sections : []
-      return {
-        ...assembled,
-        sections: [...sections, { name: 'lang:packs', order: 96, text }],
-      }
+      if (packs.length > 0) await armBaseline(payload?.agent, cfg, packs, logger, queue)
     } catch (error) {
-      // A filter bug must never brick every request of a session.
+      // An arming bug must never block or break the step.
       logger.warn(String(error?.stack ?? error))
-      return assembled
     }
-  }, { prepend: true })
+    return next()
+  })
+
+  // Main channel: judge the call that just executed, attach the note to its
+  // result via the shared delivery handler.
+  ctx.on('tools/post-execute', async (exec, _result, next) => {
+    try {
+      const packs = await packsReady
+      if (packs.length > 0) await armTriggers(exec, cfg, packs, logger, queue)
+    } catch (error) {
+      logger.warn(String(error?.stack ?? error))
+    }
+    return next()
+  })
 }

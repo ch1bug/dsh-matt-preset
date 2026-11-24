@@ -1,22 +1,28 @@
 /**
- * verify-lang-count — 真机复现"系统提示词注入次数过多"（2026-09-02）。
+ * verify-lang-count — 真机复现「系统提示词注入次数过多」（2026-09-02）。
  *
- * 挂载真实 dsh-matt-preset，同一 agent 连续四轮 system-prompt 渲染
- * （第 2、3 轮之间夹一次 .rs 工具调用），统计渲染文本中各注入标记的
- * 出现次数：
- *   - "WORKFLOW GATES"（enforcer 基线）：每轮 1 次是设计；
- *   - "LANG rust"（lang 基线）：应全程只 1 次（session 一次）；
- *   - "⚠ lang:rust"（lang 触发）：应只在工具调用后的那一轮 1 次。
+ * #200 口径更新：lang 提醒**不再进系统提示词**，所以「某一节在提示词里出现
+ * N 次」不再是判据——判据变成**两侧分别计数**：
+ *   - `sections`（系统提示词）：lang 相关文本必须**全程 0 次**（根因面；它仍是
+ *     WORKFLOW GATES 的宿主——workflow-enforcer 的迁移不在本票写域）；
+ *   - 投递面（notes）：`agent/pre-step` 的 messages + `tools.post-execute` 的
+ *     additionalContexts——基线全程恰 1 次（session 一次）、⚠ 触发只在 .rs 调用
+ *     那一次的结果上 1 次、benign 调用 0 次。
+ *
+ * 本用例无失败判据（只统计输出，历史上就是"读数用例"）；缺依赖/锚不符时
+ * 挂具 import 响亮红——**不许**把环境缺件读成「计数为 0 的绿」。失败/抛错路径
+ * 由收尾上方的进程级兜底打 `tmp kept: <path>`。
  */
 import { mkdtemp, mkdir, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
-import { assembleContextFor } from '@deepseek-ai/dsh-agent'
+import { assembleContextFor, agentEvents } from '@deepseek-ai/dsh-agent'
 import SessionProjectionCache from '@deepseek-ai/dsh-session-projection-cache'
-import { bootHarness, emitSessionEvent, ensurePresetMountable, parsePlugins, resolveLocalNames, disableRows } from './preset-harness.mjs'
+import { bootHarness, ensurePresetMountable, parsePlugins, resolveLocalNames, disableRows } from './preset-harness.mjs'
 
 const PRESET_DIR = fileURLToPath(new URL('..', import.meta.url))
 
@@ -24,8 +30,8 @@ const root = await mkdtemp(join(tmpdir(), 'lang-count-'))
 let tmpSettled = false
 
 /**
- * #77 AC② 的进程级兜底：本用例无失败判据、收尾只做成功清理，所以**抛错路径**此前
- * 既不清也不报 —— 目录静默留下（栈只说明"哪里炸了"，不说明"现场留在哪"）。
+ * #77 AC② 的进程级兜底：本用例无失败判据、收尾只做成功清理，所以**抛错路径**
+ * 此前既不清也不报 —— 目录静默留下（栈只说明"哪里炸了"，不说明"现场留在哪"）。
  * 正常收尾跑过（`tmpSettled`）或正常退出（code 0）时本钩子什么都不做。
  */
 process.on('exit', (code) => {
@@ -42,7 +48,14 @@ await writeFile(join(rustDir, 'Cargo.toml'), '[package]\nname = "demo"\n')
 // fs/shell tools; jobs) cannot activate in this harness and carry no prompt
 // sections — disable them for this prompt-count test (the new registry
 // refuses presets with unusable rows).
-const HARNESS_DISABLED = ['delegation', 'compaction', 'tool-pwsh', 'tool-fs', 'str-replace-editor', 'tool-jobs']
+// #200：真 `agent/pre-step` waterfall 会跑到其它行的 pre-step 监听器；
+// `agent-instructions` / `skill-filesystem` / `tool-skill` / `planning` 在 harness
+// 里靠 inert stub 挂载、运行期读快照会抛 TypeError（与判据无关的环境限制）。
+// 本用例只看 lang 投递面与 sections 计数，故一并 disable（同既有理由，不放宽判据）。
+const HARNESS_DISABLED = [
+  'delegation', 'compaction', 'tool-pwsh', 'tool-fs', 'str-replace-editor', 'tool-jobs',
+  'agent-instructions', 'skill-filesystem', 'tool-skill', 'planning',
+]
 const mattPlugins = disableRows(resolveLocalNames(parsePlugins(
   await readFile(join(PRESET_DIR, 'agent.cordis.yml'), 'utf8'),
   pathToFileURL(PRESET_DIR).href + '/',
@@ -51,10 +64,38 @@ const ctx = await bootHarness([{ id: 'dsh-matt-preset', plugins: mattPlugins }])
 await ctx.plugin(SessionProjectionCache)
 await ensurePresetMountable(ctx, 'dsh-matt-preset')
 
+// 判据专用探针工具（只在本测试的 harness ctx 上注册）：让 .rs 调用走真
+// tools.execute 管线，从而真的经过 tools/post-execute 投递面。
+await ctx.plugin({
+  name: 'lang-count-probe-tool',
+  inject: ['tools'],
+  apply(probeCtx) {
+    probeCtx.tools.register({
+      name: 'lang_probe_echo',
+      description: 'Test-harness probe tool: echoes its arguments back.',
+      parameters: { type: 'object', properties: { path: { type: 'string' } }, additionalProperties: true },
+      output: {
+        schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' } }, required: ['text'] },
+        render: (_args, value) => [{ type: 'text', text: value.text }],
+      },
+      async execute() { return { text: 'probe ok' } },
+    })
+  },
+})
+
 const signal = new AbortController().signal
 const count = (text, needle) => text.split(needle).length - 1
-const stat = (label, text) => console.log(
-  `${label}: GATES=${count(text, 'WORKFLOW GATES')} LANGBASE=${count(text, 'LANG rust')} LANGTRIGGER=${count(text, '⚠ lang:rust')} (len=${text.length})`)
+const sectionsText = (assembled) => (assembled?.sections ?? []).map((s) => `${s?.name ?? ''}:${s?.text ?? ''}`).join('\n')
+const noteText = (message) => (message?.content ?? []).map((part) => part?.text ?? '').join('')
+const messagesText = (decision) => (decision?.messages ?? []).map(noteText).join('\n')
+const notesOf = (result) => (result?.additionalContexts ?? []).map(noteText).join('\n')
+
+// 两侧分列：sections 是系统提示词（lang 必须恒 0），notes 是 #200 的新投递面。
+const stat = (label, sections, notes) => console.log(
+  `${label}: sections{GATES=${count(sections, 'WORKFLOW GATES')} LANGBASE=${count(sections, 'LANG rust')} ` +
+  `LANGTRIGGER=${count(sections, '⚠ lang:rust')}} notes{LANGBASE=${count(notes, 'LANG rust')} ` +
+  `LANGTRIGGER=${count(notes, '⚠ lang:rust')}}`,
+)
 
 const handle = await ctx.agents.create({
   sessionId: SessionId('lang-count'),
@@ -63,16 +104,37 @@ const handle = await ctx.agents.create({
   setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'dsh-matt-preset'),
 })
 const agent = handle.agent
-const render = async () => renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(agent, signal)))
+const assemble = () => ctx.systemPrompt.assemble(assembleContextFor(agent, signal))
+const render = async () => renderPrompt(await assemble())
+const realPreStep = () => agentEvents(ctx, agent).waterfall(
+  'agent/pre-step',
+  { messages: [], turn: 1, step: 1, signal },
+  () => Promise.resolve({ kind: 'enter', messages: [] }),
+)
+const runProbe = async (args) => {
+  const batch = await ctx.tools.execute({
+    calls: [{ id: ToolCallId(`lang-count-${Math.random().toString(36).slice(2, 8)}`), name: 'lang_probe_echo', arguments: args }],
+    agent,
+    signal,
+  })
+  return batch?.results?.[0]?.result ?? batch
+}
 
-stat('轮1(初始)      ', await render())
-stat('轮2(无调用)    ', await render())
-await emitSessionEvent(ctx, agent.session, {
-  type: 'tool/call',
-  data: { turn: 1, step: 1, name: 'str_replace_editor', arguments: JSON.stringify({ path: join(rustDir, 'src', 'main.rs') }) },
-})
-stat('轮3(.rs调用后) ', await render())
-stat('轮4(无新调用)  ', await render())
+const r1 = await render()
+stat('轮1(初始)      ', r1, '')
+
+// 基线：首次 pre-step 投递一次（session 级）——第二次 pre-step 不再出现。
+const pre1 = await realPreStep()
+stat('轮2(pre-step)  ', r1, messagesText(pre1))
+const pre2 = await realPreStep()
+stat('轮3(pre-step②) ', r1, messagesText(pre2))
+
+// .rs 调用 → 该次工具结果带 ⚠；benign 调用不带。
+const marked = await runProbe({ path: join(rustDir, 'src', 'main.rs') })
+stat('轮4(.rs调用后) ', await render(), notesOf(marked))
+const benign = await runProbe({ path: join(rustDir, 'README.md') })
+stat('轮5(benign)    ', await render(), notesOf(benign))
+stat('轮6(无新调用)  ', await render(), '')
 
 await handle.dispose()
 // #77：本用例无失败判据（只统计输出），故只做成功清理；失败/抛错路径由收尾上方的

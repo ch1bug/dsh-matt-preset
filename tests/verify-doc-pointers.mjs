@@ -90,12 +90,16 @@ const exists = (rel) => trackedSet.has(rel) || existsSync(join(REPO, rel))
  *    agent preset` 会整包拒绝挂载），文档提到它是**历史陈述**，不是指针。
  *    （`presets/matt{-ptc,-minimal,-cordis}.patch.yml` 存在，故它确实是"历史上曾有、现已删"。）
  *  - `lang-packs/go.yml` / `python.yml`：`docs/lang-enforcer.md` §未来语言在教「**新增**一个 pack」，
- *    是**待创建**文件（`verify-doc-references.mjs` 的 ALLOW 同两条、同理由）。 */
+ *    是**待创建**文件（`verify-doc-references.mjs` 的 ALLOW 同两条、同理由）。
+ *  - `.zcode/agents/`：**项目作用域目录**（AGENTS.md「项目层」节明确它承载跨仓 tracker 路由，
+ *    `git` 排除、不进仓）—— 该 token 指向**仓外**的工作区级目录，落到哪个 checkout 取决于是不是
+ *    那台机器建过项目层，**任何 clone 都不该因它判红**。AGENTS.md 里那句删除时，P4b 会判红清理本例外。 */
 const ALLOW = new Map([
   ['presets/matt.patch.yml', 'D50 记载该文件因 config.id 与第一档重名被撤（注册表 Duplicate agent preset 整包拒绝挂载）—— 文档提及是历史陈述，不是指针'],
   ['lang-packs/go.yml', 'docs/lang-enforcer.md §未来语言在教「新增一个 pack」（detect: go.mod）—— 待创建文件，不是指针'],
   ['lang-packs/python.yml', '同上（教新增 pack: detect pyproject.toml / requirements.txt）'],
   ['docs/tickets/', '#53 grill 边界（2026-10-20 拍板，2026-11-14 裁决维持）：issue-tracker.md「forge project 层」节写明「不新建 docs/tickets/ 或同类载体」（三档映射是口径不是载体）—— 文档提及是**否定性边界**（明确说它不该被创建），不是指针；该边界句删除时本例外由 P4b 判红清理'],
+  ['.zcode/agents/', 'AGENTS.md「项目层」节：跨仓 tracker 路由 / triage 映射 / 双域文档地图在 `.zcode/agents/`，**项目作用域（git 排除、不进仓）**—— 它是仓外工作区级目录，是否存在取决于是不是该机器建过项目层，不是仓内指针；AGENTS.md 该句删除时本例外由 P4b 判红清理。来源：#200 交付时本判据在任何未建项目层的 clone 上恒红，阻塞 pre-commit，human 拍板 B（2026-11-24）'],
 ])
 
 const EXCLUSIONS = [

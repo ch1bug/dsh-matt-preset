@@ -1,17 +1,33 @@
 /**
- * verify-enforcer.mjs — acceptance for dsh-workflow-enforcer (V1–V35; the
+ * verify-enforcer.mjs — acceptance for dsh-workflow-enforcer (V1–V41; the
  * structured gate-matching block added by #79 is V18–V20, the structured
  * ticket-lifecycle nudge arming added by #82 is V21–V23, V24 pins the doc's
  * 「What it injects」+ config block against `INJECTIONS`, the push-triggered
  * retro added by #71 is V25–V31, the home-delete reminder added by #113 is
  * V32–V34, the commit-armed landing added by #121 is V35, the goal-sync
- * reminder added by #155 is V36, and the style-preference layer riding the
- * batch-declaration reminder (#49) is V37).
+ * reminder added by #155 is V36, the style-preference layer riding the
+ * batch-declaration reminder (#49) is V37, and #200's reminder-CHANNEL
+ * contract is V41).
+ *
+ * ── #200 CHANNEL CONTRACT (read this before adding a reminder assertion) ────
+ * Event-driven reminders are NOTES on the message surface, not prompt
+ * sections: `tools/post-execute` appends them to the tool result's
+ * `additionalContexts` (primary — arming events ARE tool calls) and
+ * `agent/pre-step` appends a user message (fallback — declarations /
+ * close-outs / the sticky grill contract). Only `baselineText()` still rides
+ * `system-prompt/assemble`, as the ONE static `workflow:gates` section; a
+ * prompt tail that changes per event invalidates the whole message prefix in
+ * the provider's cache (#200: ~97k uncached per request, cacheRead collapsed
+ * to the prompt itself). The helpers at the top therefore render the prompt
+ * AND drive the primary delivery seam, and V41 pins the channel itself:
+ * sections byte-identical across arming, no dynamic marker in the prompt, and
+ * the notes delivered on both seams. The red scene for "put reminders back
+ * into the system prompt" is V41 (measured: .scratch/verify200/enforcer.log).
  *
  *  V1 mount smoke: a preset row mounting workflow-enforcer mounts clean.
  *  V2 baseline: every prompt assembly renders a WORKFLOW GATES section.
  *  V3 high-risk instant: after a tool/call matching the gates, the next
- *     assembly carries a one-shot "High-risk action detected" line.
+ *     delivered NOTE carries a one-shot "High-risk action detected" line.
  *  V4 no noise: a benign tool/call adds no ⚠ line; baseline stays single.
  *
  * ── #71 perturbation discipline (NON-VACUITY, the hard requirement) ─────────
@@ -32,14 +48,26 @@
  * `tests/` — a stray `tests/*.mjs` would be picked up as a test case by
  * `verify-all`):
  *
+ *   New-Item -ItemType Directory -Force .scratch/perturb/lib | Out-Null
+ *   # (#200) the plugin imports ./lib/prompt-notes.mjs — copy that module too,
+ *   # keeping the SAME relative layout. A copy without its sibling lib/ dies at
+ *   # module load with ERR_MODULE_NOT_FOUND: the suite exits 1 while printing
+ *   # ZERO `✗` lines, which reads as "the recipe produced no red". That is a
+ *   # broken recipe, not "no drift" (measured 2026-11-24; the perturbation-recipe
+ *   # guard P3c pins this layout and P4 reports the module-load failure by name).
+ *   Copy-Item lib/prompt-notes.mjs .scratch/perturb/lib/
+ *   Copy-Item workflow-enforcer.mjs .scratch/perturb/enforcer-substring.mjs
  *   $env:DSH_MATT_ENFORCER = "$PWD/.scratch/perturb/enforcer-substring.mjs"
- *   # copy workflow-enforcer.mjs there, then widen BOTH anchors:
+ *   # then widen BOTH anchors in the COPY:
  *   #   function actionSurface(call) {  → prepend a fallback returning
  *   #       { segments:[{ primary:[JSON.stringify({name,arguments})], … }], __blob }
  *   #       for tools that declare NO action field (the pre-#79 bug shape)
  *   #   function matchesSurface(gate, surface) { → if (surface.__blob)
  *   #       return surface.__blob.toLowerCase().includes(gate.toLowerCase())
  *   node tests/verify-enforcer.mjs
+ *   # cleanup: remove the enforcer copy, the lib/ copy AND the variable
+ *   Remove-Item .scratch/perturb/enforcer-substring.mjs, .scratch/perturb/lib/prompt-notes.mjs
+ *   Remove-Item Env:DSH_MATT_ENFORCER
  *
  * Hard constraints from `docs/code-review-brief.md` §2 that this recipe obeys:
  *   (1) self-check the NEEDLE HITS before editing (`$src.Contains($anchor)`) —
@@ -158,8 +186,20 @@ const SPEC_ENFORCER = resolvePackageSubpath(SPECIFIER)
 // (resolved above) — `enforcerspec` is the non-matt opt-in shape
 // (scope: 'all', verify-workflow-core AC2), the other two carry the default
 // marker scope for the AC3 both-directions check.
-const ctx = await bootHarness([
-  { id: 'enforcersmoke', plugins: smokePlugins('probe persona running the ask-matt workflow') },
+//
+// #200: the SP presets are registered LAZILY, right before their SP assertions,
+// not at boot. The plugin's armed-state WeakMaps are MODULE state (one ESM
+// module instance per URL, shared by every mounted plugin instance), while a
+// reminder is consumed once per delivery point. The harness dispatches the
+// waterfall from the root context, so several live enforcer instances would all
+// run the producer for the same session: the first consumes the one-shot
+// (`retroPush`), the next would then see the other face's arm (`retroCommit`)
+// and deliver a second note — an artifact of a multi-instance test harness, not
+// of production (a preset mounts the plugin once, and production's dispatch is
+// scope-filtered to that instance). Keeping exactly ONE live enforcer instance
+// during V1–V41 keeps the one-shot channel semantics honest; the SP block below
+// registers the extra mounts only after every behavioural case is done.
+const SPEC_PRESETS = [
   { id: 'enforcerspec', plugins: [
     { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'You are a plain agent without the workflow.' } },
     { id: 'workflow-enforcer', name: SPEC_ENFORCER, config: { scope: 'all' } },
@@ -172,6 +212,9 @@ const ctx = await bootHarness([
     { id: 'persona', name: '@deepseek-ai/dsh-persona', config: { prefix: 'You are a plain agent without the workflow.' } },
     { id: 'workflow-enforcer', name: SPEC_ENFORCER },
   ] },
+]
+const ctx = await bootHarness([
+  { id: 'enforcersmoke', plugins: smokePlugins('probe persona running the ask-matt workflow') },
 ])
 
 try {
@@ -192,29 +235,73 @@ const handle = await ctx.agents.create({
 const agent = handle.agent
 const signal = new AbortController().signal
 
-const render = async () => {
-  const assembly = await ctx.systemPrompt.assemble(assembleContextFor(agent, signal))
-  return renderPrompt(assembly)
+// ── #200: the reminder CHANNEL changed. Event-driven reminders no longer
+// reshape the system prompt; the ONE static `workflow:gates` section stays and
+// every reminder rides the message surface:
+//   - `tools/post-execute` (primary) — appended to that tool result's
+//     `additionalContexts`; arming events ARE tool calls, so the reminder lands
+//     on the very result the model reads next;
+//   - `agent/pre-step` (fallback) — one appended user message for the reminders
+//     no tool can carry (declarations / close-outs / grill contract).
+// `deliverPostExecute` / `deliverPreStep` drive those seams through the REAL
+// cordis waterfall, so the production listener order (delivery outermost, the
+// note producer inner) is what these assertions exercise. `renderFor` returns
+// what the model sees for one step: the rendered prompt PLUS the notes that
+// step's tool result carries — reminder assertions observe the message channel,
+// `sectionsOf` keeps the prompt-level view for the static-baseline assertions.
+const sectionsOf = async (forAgent) => {
+  const assembly = await ctx.systemPrompt.assemble(assembleContextFor(forAgent, signal))
+  return {
+    text: renderPrompt(assembly),
+    fingerprint: JSON.stringify(assembly.sections ?? []),
+  }
 }
+const notesOf = (decision) => {
+  // The harness dispatches this waterfall from the ROOT context (no per-agent
+  // scope target), so every mounted preset's enforcer instance hears it; in
+  // production the dispatch is scope-filtered and exactly one instance
+  // delivers. Identical notes are therefore collapsed here — this is harness
+  // plumbing, not a judgement: a reminder that repeats WITHIN one note still
+  // shows its repeat (V25/V35g count inside the note text).
+  const list = decision?.additionalContexts ?? decision?.messages ?? []
+  const texts = list.map(m => (m?.content ?? []).map(part => part?.text ?? '').join(''))
+  return [...new Set(texts)].join('\n\n')
+}
+const deliverPostExecute = async (forAgent) => notesOf(await ctx.waterfall(
+  'tools/post-execute',
+  { name: 'note-probe', arguments: {}, agent: forAgent },
+  { content: [] },
+  async () => ({ kind: 'accept', content: [] }),
+))
+const deliverPreStep = async (forAgent) => notesOf(await ctx.waterfall(
+  'agent/pre-step',
+  { agent: forAgent, messages: [], turn: 1, step: 1, signal },
+  async () => ({ kind: 'enter', messages: [] }),
+))
+const composeStep = (promptText, notes) => (notes === ''
+  ? promptText
+  : `${promptText}\n\n--- workflow notes (message channel, NOT the system prompt) ---\n\n${notes}`)
+const renderFor = async (forAgent) => composeStep((await sectionsOf(forAgent)).text, await deliverPostExecute(forAgent))
+const render = () => renderFor(agent)
 
-// V2: baseline reminder present on a plain assembly.
+// V2: baseline reminder present on a plain prompt assembly (the ONE static section).
 const base = await render()
-if (base.includes('WORKFLOW GATES')) ok('V2. baseline reminder injected on every assembly')
+if (base.includes('WORKFLOW GATES')) ok('V2. baseline reminder injected on every assembly (static section)')
 else bad('V2. baseline reminder', base.slice(0, 300))
 
-// V3: a matched high-risk tool/call fires a one-shot ⚠ line on the next assembly.
+// V3: a matched high-risk tool/call fires a one-shot ⚠ NOTE on the next delivery point.
 await emitSessionEvent(ctx, agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 1, name: 'bash', arguments: JSON.stringify({ command: 'git push origin main' }) },
 })
 const afterHit = await render()
 if (afterHit.includes('High-risk action detected') && afterHit.includes('git push origin main')) {
-  ok('V3. matched call → one-shot ⚠ reminder on next assembly')
+  ok('V3. matched call → one-shot ⚠ reminder on the next tool result')
 } else {
   bad('V3. high-risk reminder', afterHit.slice(0, 400))
 }
 
-// V3b: the ⚠ line is consumed — the next assembly shows baseline only.
+// V3b: the ⚠ note is consumed — the next delivery point carries nothing.
 const afterConsumed = await render()
 if (!afterConsumed.includes('High-risk action detected')) ok('V3b. ⚠ reminder consumed after firing (no repeat)')
 else bad('V3b. consumed once', afterConsumed.slice(0, 300))
@@ -329,7 +416,7 @@ if (csText.includes('context:') && csText.includes('used')) ok('V10. context_sta
 else bad('V10. context_status', csText.slice(0, 120))
 
 // V11: closing a ticket arms ONE fresh-subagent quality spot check on the
-// next assembly (self-assessment cannot see its own degradation, O5).
+// next delivery point (self-assessment cannot see its own degradation, O5).
 await emitSessionEvent(ctx, agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 11, name: 'bash', arguments: JSON.stringify({ command: 'gh issue close 429 --comment "done"' }) },
@@ -342,7 +429,7 @@ if (!v11b.includes('fresh-subagent quality')) ok('V11b. close nudge consumed aft
 else bad('V11b. close nudge consumed', v11b.slice(-160))
 
 // V12: creating a ticket arms ONE one-issue-per-session reminder on the next
-// assembly — a new ticket is its own session's work, never chained inline
+// delivery point — a new ticket is its own session's work, never chained inline
 // (observed: #498 session built+fixed+closed #517 while #498 was still open).
 await emitSessionEvent(ctx, agent.session, {
   type: 'tool/call',
@@ -370,7 +457,7 @@ if (v13.includes('ROUTINE actions need NO confirmation') && v13.includes('docker
 else bad('V13. routine whitelist', v13.slice(-240))
 
 // V14: a batch ticket close-out ("本地闭环完成/本会话收尾") arms an
-// AUTO-HANDOFF nudge on the next assembly WHEN `.scratch/batch-state.md`
+// AUTO-HANDOFF nudge at the next delivery point WHEN `.scratch/batch-state.md`
 // exists and names a successor — the session must not stop and wait for
 // "开下一票" (observed: #500 closed its ticket, knew #501 was next, waited
 // 9 min for the human to say so).
@@ -399,10 +486,7 @@ const handle2 = await ctx.agents.create({
   setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcersmoke'),
 })
 const agent2 = handle2.agent
-const render2 = async () => {
-  const assembly = await ctx.systemPrompt.assemble(assembleContextFor(agent2, signal))
-  return renderPrompt(assembly)
-}
+const render2 = () => renderFor(agent2)
 await emitSessionEvent(ctx, agent2.session, {
   type: 'assistant/message',
   data: { turn: 1, step: 14, message: { role: 'assistant', content: [{ type: 'text', text: '本地闭环完成，本会话收尾。' }] } },
@@ -420,7 +504,7 @@ else bad('V14c. batch nudge repeated', v14c.slice(-160))
 await handle2.dispose()
 
 // V15: a sandcastle AFK launch (.sandcastle/run-ticket.mts) is an EXTERNAL
-// action — the gate ⚠ fires once on the next assembly (sandboxed ticket
+// action — the gate ⚠ fires once at the next delivery point (sandboxed ticket
 // workers stay behind the external-action gate).
 await emitSessionEvent(ctx, agent.session, {
   type: 'tool/call',
@@ -779,7 +863,7 @@ else bad('V22j. undeclared flag value read as the endpoint', r10.slice(-200))
 // real invocation. Turning a face into a dead entry is not a tightening, it is
 // lost coverage — and the declared `gh api` face is exactly the one a
 // command-position-only judgement would kill. Driven through the REAL seam
-// (the `apply` session/event hook → the next assembly), never through an
+// (the `apply` session/event hook → the next delivery point), never through an
 // exported thin wrapper: perturbing only a wrapper leaves this matrix green
 // (perturbation discipline; the same trap #79 recorded). Iterates
 // `TICKET_LIFECYCLE` itself, so a future face without a canonical invocation —
@@ -896,12 +980,12 @@ const retroDown = (label, text) => bad(label, (text.split('\n').find(l =>
   retroText(l) || aggregateText(l) || declareText(l)) ?? text.slice(-200)))
 
 // ── V25: a REAL push (`git push origin main`) injects the retro-filing
-// instruction in the SAME assembly as the existing ⚠ line — one parts array,
-// one section, no extra section. And it is ONE-SHOT: the next assembly is clean.
+// instruction in the SAME note as the existing ⚠ line — one parts array,
+// one note, no extra note. And it is ONE-SHOT: the next delivery is clean.
 const v25 = await afterCall('bash', { command: 'git push origin main' }, 301)
 if (v25.includes('High-risk action detected') && retroText(v25)
   && (v25.match(/Retro candidate — file it now/g) ?? []).length === 1) {
-  ok('V25. real push → retro-filing instruction in the SAME ⚠ assembly (exactly once)')
+  ok('V25. real push → retro-filing instruction in the SAME ⚠ note (exactly once)')
 } else {
   bad('V25. push did not inject the retro instruction alongside ⚠', v25.slice(-260))
 }
@@ -944,10 +1028,7 @@ const handleBE = await ctx.agents.create({
   setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcersmoke'),
 })
 const agentBE = handleBE.agent
-const renderBE = async () => {
-  const assembly = await ctx.systemPrompt.assemble(assembleContextFor(agentBE, signal))
-  return renderPrompt(assembly)
-}
+const renderBE = () => renderFor(agentBE)
 await emitSessionEvent(ctx, agentBE.session, {
   type: 'tool/call',
   data: { turn: 1, step: 302, name: 'bash', arguments: JSON.stringify({ command: 'git push origin feat/71' }) },
@@ -988,10 +1069,7 @@ const handleDecl = await ctx.agents.create({
   setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcersmoke'),
 })
 const agentDecl = handleDecl.agent
-const renderDecl = async () => {
-  const assembly = await ctx.systemPrompt.assemble(assembleContextFor(agentDecl, signal))
-  return renderPrompt(assembly)
-}
+const renderDecl = () => renderFor(agentDecl)
 await emitSessionEvent(ctx, agentDecl.session, {
   type: 'user/message',
   data: { turn: 1, step: 303, source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '这批攒批，一起处理 #71 #73' }] } },
@@ -1001,7 +1079,7 @@ if (declareText(v28a) && v28a.includes('docs/batch-state.md') && !retroText(v28a
   ok('V28a. batch declaration without batch-state.md → initialization reminder → docs/batch-state.md')
 else bad('V28a. declaration reminder missing/does not point at the template',
   `declare: ${declareText(v28a)} | points at docs/batch-state.md: ${v28a.includes('docs/batch-state.md')}`)
-// exactly once: the next assembly is clean.
+// exactly once: the next delivery point is clean.
 const v28b = await renderDecl()
 if (!declareText(v28b)) ok('V28b. declaration reminder is one-shot (consumed, no repeat)')
 else bad('V28b. declaration reminder repeated', v28b.slice(-200))
@@ -1030,7 +1108,7 @@ await emitSessionEvent(ctx, handleDecl2.agent.session, {
   type: 'assistant/message',
   data: { turn: 1, step: 304, message: { role: 'assistant', content: [{ type: 'text', text: '好，这批攒批我按模板开工' }] } },
 })
-const v28c = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleDecl2.agent, signal)))
+const v28c = await renderFor(handleDecl2.agent)
 if (declareText(v28c)) ok('V28c. declaration reminder fires even with batch-state.md present (file is not the gate)')
 else bad('V28c. declaration gated on the file existing', v28c.slice(-200))
 // (c) the whole family of declared words arms, and NOTHING about push does.
@@ -1070,7 +1148,7 @@ await emitSessionEvent(ctx, handleBE2.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 305, name: 'bash', arguments: JSON.stringify({ command: 'git push' }) },
 })
-const v29 = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleBE2.agent, signal)))
+const v29 = await renderFor(handleBE2.agent)
 if (!aggregateText(v29) && retroText(v29)
   && v29.includes('already') && v29.includes('.scratch/retro/.aggregated'))
   ok('V29. after the agent wrote `.aggregated`, a LATER session does not re-aggregate — it lands (每批至多一次, 素材不丢)')
@@ -1088,7 +1166,7 @@ await emitSessionEvent(ctx, handleBE3.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 3051, name: 'bash', arguments: JSON.stringify({ command: 'git push' }) },
 })
-const v29c = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleBE3.agent, signal)))
+const v29c = await renderFor(handleBE3.agent)
 if (!aggregateText(v29c) && retroText(v29c)) ok('V29c. a THIRD session of the same batch also does not aggregate (the file is the suppressor)')
 else bad('V29c. third-session suppression lost', v29c.slice(-240))
 
@@ -1107,7 +1185,7 @@ await emitSessionEvent(ctx, handleBE4.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 3052, name: 'bash', arguments: JSON.stringify({ command: 'git push' }) },
 })
-const v29n = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleBE4.agent, signal)))
+const v29n = await renderFor(handleBE4.agent)
 if (aggregateText(v29n) && !v29n.includes("already been presented"))
   ok('V29h. a NEW batch with only ANOTHER batch\'s entry in the registry still aggregates (#140: per-batch, not existence)')
 else bad('V29h. new batch wrongly suppressed by another batch\'s registry entry (existence-only regression)',
@@ -1128,7 +1206,7 @@ await emitSessionEvent(ctx, handleBE5.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 3053, name: 'bash', arguments: JSON.stringify({ command: 'git push' }) },
 })
-const v29e = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleBE5.agent, signal)))
+const v29e = await renderFor(handleBE5.agent)
 if (aggregateText(v29e) && v29e.includes('Aggregation-marker probe FAILED'))
   ok('V29i. an unreadable marker is a LOUD failure — aggregation stays due, never silently suppressed (#140 AC2)')
 else bad('V29i. unreadable marker did not fail loudly',
@@ -1154,7 +1232,7 @@ await emitSessionEvent(ctx, handleBE6.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 3054, name: 'bash', arguments: JSON.stringify({ command: 'git push' }) },
 })
-const v29g = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleBE6.agent, signal)))
+const v29g = await renderFor(handleBE6.agent)
 if (!aggregateText(v29g) && retroText(v29g) && v29g.includes('FALLBACK'))
   ok('V29g. no extractable batch id → existence-only FALLBACK with a loud note (lands, does not widen)')
 else bad('V29g. fallback state wrong',
@@ -1212,7 +1290,7 @@ await emitSessionEvent(ctx, handleNM.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 306, name: 'bash', arguments: JSON.stringify({ command: 'git push' }) },
 })
-const v29b = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleNM.agent, signal)))
+const v29b = await renderFor(handleNM.agent)
 if (retroText(v29b) && !aggregateText(v29b)) ok('V29b. batch-state.md WITHOUT the `retro:` marker → 落盘 (the marker is the discriminator)')
 else bad('V29b. marker discrimination lost', v29b.slice(-240))
 // A batch that reached `retro:` but never aggregated (no `.aggregated`) still
@@ -1233,7 +1311,7 @@ for (const [i, sid] of ['fresh-a', 'fresh-b'].entries()) {
     type: 'tool/call',
     data: { turn: 1, step: 307 + i, name: 'bash', arguments: JSON.stringify({ command: 'git push' }) },
   })
-  const text = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(h.agent, signal)))
+  const text = await renderFor(h.agent)
   if (!aggregateText(text)) freshAggMisses.push(sid)
   await h.dispose()
 }
@@ -1335,7 +1413,7 @@ await emitSessionEvent(ctx, agent.session, {
 await emitSessionEvent(ctx, agent.session, { type: 'text-chunks', data: { turn: 1, step: 412, texts: ['git push origin main push 推送'] } })
 const v30d1 = await render()
 const v30d2 = await render()
-if (noRetro(v30d1) && noRetro(v30d2)) ok('V30d. text events armed with push words, two assemblies → still nothing (never arm)')
+if (noRetro(v30d1) && noRetro(v30d2)) ok('V30d. text events armed with push words, two delivery points → still nothing (never arm)')
 else retroDown('V30d. text layer armed the retro trigger', noRetro(v30d1) ? v30d2 : v30d1)
 
 // ── V30e: indirect / PTY pushes are DECLARED NOT COVERED (#79 口径) — the fact
@@ -1360,7 +1438,7 @@ else bad('V30e. uncovered face armed the retro trigger', v30eBad.join(', '))
 // "source contains this string" scan: the push arming hook is a `tool/call`
 // handler that returns early for every other event type, so a text event can
 // never CONSUME the one-shot either. Shown by contrast — a real push arms a
-// reminder that the NEXT assembly consumes; if the text events had reached the
+// reminder that the NEXT delivery point consumes; if the text events had reached the
 // same arming path, the reminder would be re-armed and reappear here.
 await emitSessionEvent(ctx, agent.session, {
   type: 'tool/call',
@@ -1394,8 +1472,8 @@ if (!retroText(v30fArmed)) {
 const v30g = await afterCall('bash', { command: 'git push origin main' }, 417)
 const v30gretro = retroText(v30g) || aggregateText(v30g)
 if (v30gretro && v30g.includes('High-risk action detected'))
-  ok('V30g. retro reminder rides the SAME assembly as the ⚠ for the push itself (no extra gate)')
-else bad('V30g. retro assembly shape unexpected', v30g.slice(-220))
+  ok('V30g. retro reminder rides the SAME note as the ⚠ for the push itself (no extra gate)')
+else bad('V30g. retro note shape unexpected', v30g.slice(-220))
 // the discrimination: a non-push action that carries retro wording in its TEXT
 // must show NEITHER the retro reminder NOR a ⚠.
 const v30g2 = await afterCall('bash', { command: 'echo "retro 落盘 .scratch/retro/x.md"' }, 418)
@@ -1431,7 +1509,7 @@ await emitSessionEvent(ctx, handleErr.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 421, name: 'bash', arguments: JSON.stringify({ command: 'git push origin main' }) },
 })
-const v31 = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleErr.agent, signal)))
+const v31 = await renderFor(handleErr.agent)
 const v31loud = v31.includes(ERR_MARK)
 const v31code = /Batch-state probe FAILED \(([A-Z]+)\)/.exec(v31)?.[1] ?? ''
 const v31lands = retroText(v31) && !aggregateText(v31)
@@ -1457,7 +1535,7 @@ await emitSessionEvent(ctx, handleAbsent.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 422, name: 'bash', arguments: JSON.stringify({ command: 'git push origin main' }) },
 })
-const v31b = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleAbsent.agent, signal)))
+const v31b = await renderFor(handleAbsent.agent)
 if (!v31b.includes(ERR_MARK) && retroText(v31b) && !aggregateText(v31b))
   ok('V31b. ABSENT batch-state.md (ENOENT) → no failure section, plain landing face (absent ≠ error)')
 else bad('V31b. absent/error discrimination lost',
@@ -1479,7 +1557,7 @@ await emitSessionEvent(ctx, handleAggErr.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 423, name: 'bash', arguments: JSON.stringify({ command: 'git push origin main' }) },
 })
-const v31c = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleAggErr.agent, signal)))
+const v31c = await renderFor(handleAggErr.agent)
 if (aggregateText(v31c) && !retroText(v31c))
   ok('V31c. an UNREADABLE `.aggregated` probe does not suppress (fails open to the aggregation face)')
 else bad('V31c. unreadable .aggregated suppressed the aggregation',
@@ -1507,7 +1585,7 @@ else bad('V31c. unreadable .aggregated suppressed the aggregation',
 // file under `.scratch/retro/` reddens V35e (foreign file) and V35f (the
 // `.aggregated` dotfile sits in the same dir); matching only the FULL session id
 // reddens V35e5 (the short-token file stops suppressing); swallowing the commit
-// arm in a push assembly reddens V35g's second assemble (and V35g2's next one).
+// arm at a push delivery point reddens V35g's second delivery (and V35g2's next one).
 const commitRoot = tmpRoot(await mkdtemp(join(tmpdir(), 'dsh-enforcer-commit-')))
 await mkdir(join(commitRoot, '.scratch', 'retro'), { recursive: true })
 const handleCommit = await ctx.agents.create({
@@ -1517,8 +1595,7 @@ const handleCommit = await ctx.agents.create({
   setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcersmoke'),
 })
 const agentCommit = handleCommit.agent
-const renderCommit = async () =>
-  renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(agentCommit, signal)))
+const renderCommit = () => renderFor(agentCommit)
 const commitCall = async (args, step, name = 'bash') => {
   await emitSessionEvent(ctx, agentCommit.session, {
     type: 'tool/call',
@@ -1544,7 +1621,7 @@ if (v35aMissing.length === 0)
 else bad('V35a. commit did not inject the landing reminder', `missing: ${v35aMissing.join(', ')} | ${v35a.slice(-280)}`)
 const v35b = await renderCommit()
 if (!retroText(v35b) && !aggregateText(v35b))
-  ok('V35b. commit-armed landing reminder consumed after firing (one assembly, no repeat)')
+  ok('V35b. commit-armed landing reminder consumed after firing (one delivery, no repeat)')
 else bad('V35b. commit reminder repeated', v35b.slice(-220))
 
 // V35c: the structured face — a call that only MENTIONS `git commit` in its
@@ -1655,7 +1732,7 @@ const tokenCall = async (args, step) => {
     type: 'tool/call',
     data: { turn: 1, step, name: 'bash', arguments: JSON.stringify(args) },
   })
-  return renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleCommitToken.agent, signal)))
+  return renderFor(handleCommitToken.agent)
 }
 const v35e4a = await tokenCall({ command: 'git commit -m "real id shape"' }, 843)
 await writeFile(join(tokenRoot, '.scratch', 'retro', 'L-session-deadbeef.md'), '# foreign token\n')
@@ -1682,13 +1759,13 @@ await emitSessionEvent(ctx, handleCommitBE.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 850, name: 'bash', arguments: JSON.stringify({ command: 'git commit -m "batch-end commit"' }) },
 })
-const v35f = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleCommitBE.agent, signal)))
+const v35f = await renderFor(handleCommitBE.agent)
 if (retroText(v35f) && !aggregateText(v35f))
   ok('V35f. commit in a `retro:`-marked batch → landing only, aggregation stays push-only')
 else bad('V35f. commit took the aggregation face', `landing: ${retroText(v35f)} | aggregation: ${aggregateText(v35f)} | ${v35f.slice(-240)}`)
 
-// V35g: commit + push in the SAME assembly → the push face fires ONCE, and the
-// commit arm is NOT swallowed: it fires on the NEXT assembly. Swallowing it
+// V35g: commit + push armed before the SAME delivery point → the push face fires ONCE, and the
+// commit arm is NOT swallowed: it fires at the NEXT delivery point. Swallowing it
 // (re-adding `retroCommit.delete` to the push consume) reddens the second
 // assertion below — measured in .scratch/verify121/r1-perturb-swallow-red.txt.
 const guardRoot = tmpRoot(await mkdtemp(join(tmpdir(), 'dsh-enforcer-commitpush-')))
@@ -1706,19 +1783,19 @@ await emitSessionEvent(ctx, handleCommitPush.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 861, name: 'bash', arguments: JSON.stringify({ command: 'git push origin main' }) },
 })
-const v35g = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleCommitPush.agent, signal)))
+const v35g = await renderFor(handleCommitPush.agent)
 const v35gCount = (v35g.match(/Retro candidate — file it now/g) ?? []).length
-const v35gNext = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleCommitPush.agent, signal)))
+const v35gNext = await renderFor(handleCommitPush.agent)
 if (v35gCount === 1 && !aggregateText(v35g)
   && v35gNext.includes('real commit') && !aggregateText(v35gNext)) {
-  ok('V35g. commit + push in one assembly → one push reminder, then the commit landing on the next (arm not swallowed)')
+  ok('V35g. commit + push at one delivery point → one push reminder, then the commit landing on the next (arm not swallowed)')
 } else bad('V35g. commit arm swallowed or duplicated',
   `first: count ${v35gCount} | aggregation ${aggregateText(v35g)} | next: commit ${v35gNext.includes('real commit')} | aggregation ${aggregateText(v35gNext)}`)
 
 // V35g2: the case the swallow fix exists for — a commit + a BATCH-END push in
-// the SAME assembly. The push face presents the aggregation, whose text does
+// the SAME delivery point. The push face presents the aggregation, whose text does
 // NOT carry "WRITE the candidates"; the commit landing must therefore still
-// arrive on the NEXT assembly. A separate root with the `retro:` marker (and no
+// arrive at the NEXT delivery point. A separate root with the `retro:` marker (and no
 // `.aggregated`) is what selects the aggregation face.
 const batchPushRoot = tmpRoot(await mkdtemp(join(tmpdir(), 'dsh-enforcer-commitpush-be-')))
 await mkdir(join(batchPushRoot, '.scratch', 'retro'), { recursive: true })
@@ -1737,8 +1814,8 @@ await emitSessionEvent(ctx, handleCommitPushBE.agent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 863, name: 'bash', arguments: JSON.stringify({ command: 'git push origin main' }) },
 })
-const v35g2 = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleCommitPushBE.agent, signal)))
-const v35g2Next = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleCommitPushBE.agent, signal)))
+const v35g2 = await renderFor(handleCommitPushBE.agent)
+const v35g2Next = await renderFor(handleCommitPushBE.agent)
 if (aggregateText(v35g2) && !retroText(v35g2) && v35g2Next.includes('real commit') && !aggregateText(v35g2Next))
   ok('V35g2. commit + batch-end push → aggregation first, commit landing next (material not swallowed)')
 else bad('V35g2. batch-end push swallowed the commit arm',
@@ -1835,7 +1912,7 @@ const h3 = await afterCall('cmd', { command: 'del /s %USERPROFILE%\\.dsh' }, 603
 if (homeText(h3)) ok('V32c. del /s %USERPROFILE%\\.dsh → home-delete reminder (AC4)')
 else homeDown('V32c. del /s home form missed', h3)
 
-// One-shot: consumed by the assembly that fires it, like every other face. The
+// One-shot: consumed by the delivery point that fires it, like every other face. The
 // assertion is CONJUNCTIVE on purpose — "no repeat" alone is satisfied by an
 // implementation that never fires at all (measured: with `homeDeleteHit` disabled
 // this case stayed green while V32a–V32c went red, i.e. it was vacuous). It now
@@ -2111,16 +2188,14 @@ else bad('V36d. goal-sync reminder leaked on benign text', v36d.slice(-200))
 // enumeration is pinned where it IS decidable — the constant (V37b).
 import { STYLE_PREFERENCE } from '../workflow-enforcer.mjs'
 
-// (a) a fresh declaration session → the rendered reminder carries the contract.
-//    Judged INSIDE the injected section only (from its 'Batch declared'
+// (a) a fresh declaration session → the delivered NOTE carries the contract.
+//    Judged INSIDE the injected reminder only (from its 'Batch declared'
 //    anchor, which neither the body nor docs/batch-state.md carries — grep
-//    verified): the real matt mount renders the body's STYLE PREFERENCE
-//    LAYER paragraph in the same prompt, so a WHOLE-prompt contains would
-//    let the body back a sentence drifted out of the REMINDER (review
-//    finding: "dropped from the reminder reddens" was overclaimed while
-//    judged over the full prompt). Narrowing the judgement face makes the
-//    claim true: a drifted sentence inside the reminder reddens even when
-//    the body still carries similar wording.
+//    verified). #200: the reminder is appended AFTER the prompt on the message
+//    channel, so slicing from the anchor still isolates it — the body's "STYLE
+//    PREFERENCE LAYER" paragraph stays in the prompt part and cannot back a
+//    sentence that drifted out of the REMINDER (review finding: "dropped from
+//    the reminder reddens" was overclaimed while judged over the full prompt).
 const styleRoot = tmpRoot(await mkdtemp(join(tmpdir(), 'dsh-enforcer-style-')))
 const handleStyle = await ctx.agents.create({
   sessionId: SessionId('enforcer-style-pref'),
@@ -2132,7 +2207,7 @@ await emitSessionEvent(ctx, handleStyle.agent.session, {
   type: 'user/message',
   data: { turn: 1, step: 401, source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '这批攒批，按偏好层口径开工' }] } },
 })
-const v37aFull = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handleStyle.agent, signal)))
+const v37aFull = await renderFor(handleStyle.agent)
 const v37aAnchor = v37aFull.indexOf(RETRO_MARK.declare)
 const v37a = v37aAnchor >= 0 ? v37aFull.slice(v37aAnchor) : ''
 const V37A_CONTRACT = [
@@ -2442,6 +2517,12 @@ else bad('V40e. 并集判定不符', `grants=${JSON.stringify(grants)}`)
     bad('SP4. matt preset enforcer row', `agent.cordis.yml: ${rowSpelled(yml)} | cordis.patch.yml: ${rowSpelled(patch)}`)
 }
 
+// #200: the SP presets mount the SAME module through the package specifier; the
+// module's armed-state WeakMaps are shared, so they are registered only now (see
+// the note above `SPEC_PRESETS`) — before the SP handles exist, no other test
+// arms reminders.
+for (const preset of SPEC_PRESETS) await ctx.plugin(AgentPreset, preset)
+
 // SP1 (AC2): a non-matt preset mounts the enforcer through the specifier with
 // ONE row and `scope: 'all'` — the marker-less persona gets WORKFLOW GATES
 // (verify-workflow-core AC2 shape, now for the enforcer and via the real
@@ -2452,7 +2533,7 @@ const specHandle = await ctx.agents.create({
   agentOptions: { provider: 'mock', model: 'mock' },
   setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcerspec'),
 })
-const specText = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(specHandle.agent, signal)))
+const specText = await renderFor(specHandle.agent)
 if (specText.includes('WORKFLOW GATES'))
   ok('SP1. non-matt preset mounts the enforcer through the package specifier (scope: \'all\') and it takes effect')
 else
@@ -2466,7 +2547,7 @@ const specMarkerHandle = await ctx.agents.create({
   agentOptions: { provider: 'mock', model: 'mock' },
   setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcerspec-marker'),
 })
-const specMarkerText = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(specMarkerHandle.agent, signal)))
+const specMarkerText = await renderFor(specMarkerHandle.agent)
 if (specMarkerText.includes('WORKFLOW GATES'))
   ok('SP2. specifier mount + ask-matt marker persona → WORKFLOW GATES (workflow session injected)')
 else
@@ -2478,7 +2559,7 @@ const specPlainHandle = await ctx.agents.create({
   agentOptions: { provider: 'mock', model: 'mock' },
   setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcerspec-plain'),
 })
-const specPlainText = renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(specPlainHandle.agent, signal)))
+const specPlainText = await renderFor(specPlainHandle.agent)
 if (!specPlainText.includes('WORKFLOW GATES'))
   ok('SP3. specifier mount + marker-less persona → zero injection (scope filter holds)')
 else
@@ -2523,6 +2604,111 @@ await specPlainHandle.dispose()
       `${payloadError !== '' ? ` | payloadOf: ${payloadError}` : ''} | failed subpaths: ${failedSub.join(', ') || '—'}`)
 }
 
+// ═══════════════════════════════════════════════════════════════════════════
+// ── V41 (#200 AC1/AC2/AC3): the reminder CHANNEL. Three claims the pre-#200
+// assemble-injection makes FALSE — this block is the red scene for "put the
+// reminders back into the system prompt":
+//   (a) the assembled sections stay BYTE-IDENTICAL across arming — no
+//       event-driven section exists;
+//   (b) no reminder marker appears in the prompt at all, while the static
+//       baseline still does;
+//   (c) the reminder arrives on the message channel: `tools/post-execute`
+//       `additionalContexts` (primary) for tool-armed reminders, and an
+//       appended `agent/pre-step` message (fallback) for a text-triggered one.
+// The marker set is enumerated from `INJECTIONS` minus the static baseline, so
+// a future reminder cannot silently skip the channel contract. That negative
+// direction is safe here: V2–V37 arm EVERY reminder positively, so a marker
+// that never fires cannot hide behind this loop.
+const CHANNEL_MARKERS = INJECTIONS.filter(i => i.id !== 'baseline').map(i => i.marker)
+const channelRoot = tmpRoot(await mkdtemp(join(tmpdir(), 'dsh-enforcer-channel-')))
+const channelHandle = await ctx.agents.create({
+  sessionId: SessionId('enforcer-channel'),
+  meta: { cwd: channelRoot },
+  agentOptions: { provider: 'mock', model: 'mock' },
+  setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcersmoke'),
+})
+const channelAgent = channelHandle.agent
+// Arm a spread of reminders: tool-armed (close nudge + push gate), a text-armed
+// declaration (the no-tool fallback family) and a sticky grill session (whose
+// contract must ALSO stay out of the prompt). Order matters for `lastCall`
+// (only the latest call is gate-judged), so the push goes LAST.
+await emitSessionEvent(ctx, channelAgent.session, {
+  type: 'tool/call',
+  data: { turn: 1, step: 501, name: 'bash', arguments: JSON.stringify({ command: 'gh issue close 429 --comment done' }) },
+})
+await emitSessionEvent(ctx, channelAgent.session, {
+  type: 'user/message',
+  data: { turn: 1, step: 503, source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '这批攒批，先记 batch-state' }] } },
+})
+await emitSessionEvent(ctx, channelAgent.session, {
+  type: 'tool/call',
+  data: { turn: 1, step: 504, name: 'skill', arguments: JSON.stringify({ name: 'grilling' }) },
+})
+await emitSessionEvent(ctx, channelAgent.session, {
+  type: 'tool/call',
+  data: { turn: 1, step: 505, name: 'bash', arguments: JSON.stringify({ command: 'git push origin main' }) },
+})
+const channelFirst = await sectionsOf(channelAgent)
+const channelSecond = await sectionsOf(channelAgent)
+const channelLeaks = CHANNEL_MARKERS.filter(marker => channelFirst.text.includes(marker))
+if (channelFirst.fingerprint === channelSecond.fingerprint && channelLeaks.length === 0 && channelFirst.text.includes('WORKFLOW GATES'))
+  ok('V41a. arming reminders leaves the assembled sections byte-identical (static baseline only)',
+    `gate+close+declaration armed · ${CHANNEL_MARKERS.length} dynamic markers checked`)
+else bad('V41a. the system prompt still changes on arm',
+  `stable: ${channelFirst.fingerprint === channelSecond.fingerprint} | leaking markers: ${channelLeaks.join(', ') || '—'} | baseline: ${channelFirst.text.includes('WORKFLOW GATES')}`)
+// (c1) primary channel: the tool result carries every pending note.
+const channelNote = await deliverPostExecute(channelAgent)
+const channelExpect = ['High-risk action detected', 'fresh-subagent quality', 'Batch declared']
+const channelMissing = channelExpect.filter(s => !channelNote.includes(s))
+if (channelMissing.length === 0)
+  ok('V41b. armed reminders arrive on `tools/post-execute` additionalContexts (primary channel)')
+else bad('V41b. primary delivery missing', `missing: ${channelMissing.join(', ')} | note: ${channelNote.slice(-300)}`)
+// one-shot: the next delivery point carries nothing, sections stay put.
+const channelAgain = await deliverPostExecute(channelAgent)
+const channelAfter = await sectionsOf(channelAgent)
+if (channelAgain === '' && channelAfter.fingerprint === channelFirst.fingerprint)
+  ok('V41c. notes are one-shot (drained at delivery); sections unchanged after delivery')
+else bad('V41c. one-shot delivery broken',
+  `second delivery: ${channelAgain.slice(0, 160) || '(empty)'} | sections stable: ${channelAfter.fingerprint === channelFirst.fingerprint}`)
+// a sticky reminder (grill contract) is NOT one-shot: it is re-delivered at
+// every step's fallback seam, never attached to a tool result.
+const channelFallback = await deliverPreStep(channelAgent)
+if (channelFallback.includes('GRILL QUESTION CONTRACT') && !channelNote.includes('GRILL QUESTION CONTRACT'))
+  ok('V41d. the sticky grill contract rides the fallback seam only (never a tool result)')
+else bad('V41d. grill contract channel wrong',
+  `pre-step: ${channelFallback.includes('GRILL QUESTION CONTRACT')} | tool result: ${channelNote.includes('GRILL QUESTION CONTRACT')}`)
+await channelHandle.dispose()
+
+// (c2) fallback channel on a fresh session: a text-triggered reminder with no
+// tool to ride arrives as an appended `agent/pre-step` message — never as a
+// prompt mutation.
+const fallbackHandle = await ctx.agents.create({
+  sessionId: SessionId('enforcer-channel-fallback'),
+  meta: { cwd: channelRoot },
+  agentOptions: { provider: 'mock', model: 'mock' },
+  setup: async (agentCtx) => void await ctx.agentPresets.mount(agentCtx, 'enforcersmoke'),
+})
+const fallbackAgent = fallbackHandle.agent
+const fallbackBefore = await sectionsOf(fallbackAgent)
+await emitSessionEvent(ctx, fallbackAgent.session, {
+  type: 'user/message',
+  data: { turn: 1, step: 504, source: { kind: 'user' }, message: { role: 'user', content: [{ type: 'text', text: '这批攒批，系列处理' }] } },
+})
+const fallbackBase = { id: 'm0', role: 'user', content: [{ type: 'text', text: '这批攒批，系列处理' }], source: { kind: 'user' } }
+const fallbackDecision = await ctx.waterfall(
+  'agent/pre-step',
+  { agent: fallbackAgent, messages: [fallbackBase], turn: 1, step: 1, signal },
+  async () => ({ kind: 'enter', messages: [fallbackBase] }),
+)
+const fallbackNote = notesOf({ messages: (fallbackDecision?.messages ?? []).filter(m => m?.id !== fallbackBase.id) })
+const fallbackAfter = await sectionsOf(fallbackAgent)
+const fallbackLeak = CHANNEL_MARKERS.filter(marker => fallbackAfter.text.includes(marker))
+if (fallbackNote.includes('Batch declared') && fallbackAfter.fingerprint === fallbackBefore.fingerprint && fallbackLeak.length === 0)
+  ok('V41e. text-triggered reminder arrives as an appended `agent/pre-step` message (fallback channel, never the prompt)')
+else bad('V41e. fallback delivery missing or leaked into the prompt',
+  `note: ${fallbackNote.slice(0, 200) || '(empty)'} | sections stable: ${fallbackAfter.fingerprint === fallbackBefore.fingerprint} | leaks: ${fallbackLeak.join(', ') || '—'}`)
+await fallbackHandle.dispose()
+
 // Fixture teardown — every borrowed cwd is removed, not just disposed (#77 is
 // the same class of defect; `dispose()` frees the session, NOT the temp dir).
 await handleBE3.dispose()
@@ -2552,6 +2738,6 @@ if (results.some(r => r.startsWith('  ✗'))) {
 }
 
 await handle.dispose()
-console.log('\n=== WORKFLOW-ENFORCER VERIFY (V1–V40 + SP1–SP5) ===')
+console.log('\n=== WORKFLOW-ENFORCER VERIFY (V1–V41 + SP1–SP5) ===')
 console.log(results.join('\n'))
 process.exit(results.some(r => r.startsWith('  ✗')) ? 1 : 0)

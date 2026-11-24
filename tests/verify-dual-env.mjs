@@ -9,6 +9,13 @@
  *       与生产 profile link 解析同构）
  *   3. 使用：ensurePresetMountable + 建 agent（mock 模型）+ mount + 渲染
  *      system prompt，断言 ask-matt persona 与 WORKFLOW GATES 基线在场。
+ *      #200 起提醒走消息面（`tools/post-execute` additionalContexts /
+ *      `agent/pre-step` 追加消息），不进 system prompt：本用例把 ⚠ 提醒的
+ *      实弹断言放在**投递缝**上（继续证明安装副本的 enforcer 真能触发），
+ *      同时对渲染后的系统提示词做**反向判据**（基线在场 + 易变提醒不在）——
+ *      这正是本票要钉的行为：系统提示词会话内逐字节稳定，安装副本同样成立。
+ *      之所以还要反向判据：本用例的链路是「安装 → 启动 → 使用」的渲染面，
+ *      它是唯一能证明**安装副本**（而非检出副本）不往 prompt 里写提醒的地方。
  *
  * 用法：node tests/verify-dual-env.mjs
  */
@@ -104,15 +111,31 @@ async function runEnv(label, installArgs) {
   const rendered = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handle.agent, new AbortController().signal)))
   assert.ok(rendered.includes('ask-matt'), 'ask-matt persona missing from system prompt')
   assert.ok(rendered.includes('WORKFLOW GATES'), 'workflow gates baseline missing')
-  // 高危提醒实弹：git push 调用 → 一次性 ⚠
+  // 高危提醒实弹（#200）：arming 后的提醒走**消息面**。主通道 = 该次工具结果的
+  // `additionalContexts`，用 cordis waterfall 真派发（安装副本注册的 listener），
+  // 断言 ⚠ 文案确实投递到模型可见面。
   await emitSessionEvent(ctx, handle.agent.session, {
     type: 'tool/call',
     data: { turn: 1, step: 1, name: 'bash', arguments: JSON.stringify({ command: 'git push origin main' }) },
   })
+  const decision = await ctx.waterfall(
+    'tools/post-execute',
+    { name: 'note-probe', arguments: {}, agent: handle.agent },
+    { content: [] },
+    async () => ({ kind: 'accept', content: [] }),
+  )
+  const noteText = (decision?.additionalContexts ?? [])
+    .map((m) => (m.content ?? []).map((part) => part?.text ?? '').join(''))
+    .join('\n\n')
+  assert.ok(noteText.includes('High-risk action detected') && noteText.includes('git push origin main'),
+    'installed enforcer did not deliver the high-risk reminder on the tool-result channel')
+  // 反向判据（#200 AC1/AC3）：系统提示词里基线在场，但易变提醒**不在**。
   const rendered2 = await renderPrompt(await ctx.systemPrompt.assemble(assembleContextFor(handle.agent, new AbortController().signal)))
-  assert.ok(rendered2.includes('High-risk action detected') && rendered2.includes('git push origin main'),
-    'installed enforcer did not fire the high-risk reminder')
-  console.log('  ✓ 使用：persona(ask-matt) + WORKFLOW GATES 注入；git push 触发一次性 ⚠（安装副本 enforcer 实弹）✓')
+  assert.ok(rendered2.includes('ask-matt') && rendered2.includes('WORKFLOW GATES'),
+    'baseline/persona missing from the system prompt after arming')
+  assert.ok(!rendered2.includes('High-risk action detected'),
+    'the high-risk reminder rewrote the system prompt (it must ride the message channel only)')
+  console.log('  ✓ 使用：persona(ask-matt) + WORKFLOW GATES 注入；git push 触发一次性 ⚠ 走工具结果通道、不进系统提示词（安装副本 enforcer 实弹）✓')
   await handle.dispose()
   return true
 }

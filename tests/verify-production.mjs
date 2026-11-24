@@ -10,7 +10,9 @@
  *   - the REAL bundle file (workflow-enforcer.mjs) this repo ships.
  *
  * V1: real matt persona + enforcer → WORKFLOW GATES baseline injected.
- * V2: real matt persona + a git push tool/call → one-shot ⚠ reminder.
+ * V2: real matt persona + a git push tool/call → one-shot ⚠ delivered on the
+ *     TOOL-RESULT channel (`tools/post-execute` additionalContexts; #200 moved
+ *     reminders out of the system prompt) and NOT present in the prompt.
  * V3: real minimal persona + enforcer → NO reminder (scope).
  */
 import { readFile } from 'node:fs/promises'
@@ -73,6 +75,21 @@ const render = async (agent) => {
   const assembly = await ctx.systemPrompt.assemble(assembleContextFor(agent, signal))
   return renderPrompt(assembly)
 }
+// #200: the reminder channel. Event-driven reminders are NOTES now — the
+// delivery seam is `tools/post-execute` (primary) / `agent/pre-step`
+// (fallback), and the system prompt carries only the static baseline. Drive
+// the real cordis waterfall so listener ordering matches production.
+const deliverNotes = async (agent) => {
+  const decision = await ctx.waterfall(
+    'tools/post-execute',
+    { name: 'note-probe', arguments: {}, agent },
+    { content: [] },
+    async () => ({ kind: 'accept', content: [] }),
+  )
+  return (decision?.additionalContexts ?? [])
+    .map(m => (m.content ?? []).map(part => part?.text ?? '').join(''))
+    .join('\n\n')
+}
 
 // V1: real matt persona → baseline injected.
 const matt = await smoke('mattsmoke', MATT_PERSONA)
@@ -81,19 +98,24 @@ const v1 = await render(mattAgent)
 if (v1.includes('WORKFLOW GATES')) ok('V1. real matt persona → WORKFLOW GATES baseline injected')
 else bad('V1. baseline with real persona', v1.slice(0, 300))
 
-// V2: real matt persona + git push call → one-shot ⚠ on next assembly.
+// V2: real matt persona + git push call → one-shot ⚠ on the tool-result
+// channel (and NOT a prompt mutation — #200 AC1/AC2).
 await emitSessionEvent(ctx, mattAgent.session, {
   type: 'tool/call',
   data: { turn: 1, step: 1, name: 'bash', arguments: JSON.stringify({ command: 'git push --dry-run origin main' }) },
 })
-const v2 = await render(mattAgent)
+const v2prompt = await render(mattAgent)
+const v2 = await deliverNotes(mattAgent)
 if (v2.includes('High-risk action detected') && v2.includes('git push --dry-run')) {
-  ok('V2. real persona + git push call → one-shot ⚠ reminder')
+  ok('V2. real persona + git push call → one-shot ⚠ on the tool-result channel')
 } else {
-  bad('V2. high-risk with real persona', v2.slice(0, 400))
+  bad('V2. high-risk note with real persona', v2.slice(0, 400))
 }
-const v2b = await render(mattAgent)
-if (!v2b.includes('High-risk action detected')) ok('V2b. ⚠ consumed after firing (no repeat)')
+if (!v2prompt.includes('High-risk action detected'))
+  ok('V2a. the ⚠ reminder is NOT written into the system prompt (#200)')
+else bad('V2a. the reminder still rewrote the system prompt', v2prompt.slice(0, 300))
+const v2b = await deliverNotes(mattAgent)
+if (!v2b.includes('High-risk action detected')) ok('V2b. ⚠ note consumed after delivery (no repeat)')
 else bad('V2b. consumed once', v2b.slice(0, 200))
 await matt.dispose()
 

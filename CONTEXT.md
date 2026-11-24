@@ -1,7 +1,7 @@
 # CONTEXT — Matt 工作流模式 · 定时任务设计
 
 单一语境：Matt 工作流模式（`~/.dsh/.agent-presets/matt/`）的配套工具设计。本文是术语表，不含实现细节；已定决策见 `docs/adr/`。
-决策索引每条一行（D1–D58）：叙事细节看被指的 ADR 与 [docs/observations.md](docs/observations.md)（无 ADR 决策的详档 + 观察记录档案；#70 迁出，归档不再更新）。
+决策索引每条一行（D1–D59）：叙事细节看被指的 ADR 与 [docs/observations.md](docs/observations.md)（无 ADR 决策的详档 + 观察记录档案；#70 迁出，归档不再更新）。
 
 ## 术语
 
@@ -18,7 +18,7 @@
 
 - **外部动作门（external-action gate）** — WORKFLOW ENFORCEMENT 第 6 门：外部可见/难恢复的动作（push 公开仓库、提第三方 issue/PR、发版、删数据、重置数据库、强推）必须先报告结果再等确认。细节清单在插件（默认 + 项目 workflow-gates.yml 增删），persona 只留锚点（D21）。
 - **纠正沉淀（correction sedimentation）** — 收到用户纠正时当场提出写入点（事实/偏好 → 项目 CONTEXT.md/AGENTS.md；流程 → matt 决策），用户点头才写，防止同类错误反复（D22）。
-- **workflow-enforcer（提醒注入插件）** — 独立 repo 的 cordis 插件：每 turn 经 system-prompt/assemble 注入基线提醒，监听 tool/call 对高危动作即时追加提醒；不硬拦截（human in the loop）（D23）。
+- **workflow-enforcer（提醒插件）** — 独立 repo 的 cordis 插件：系统提示词里只留一个静态 `workflow:gates` 基线节（会话内逐字节恒定）；监听 tool/call 对高危动作一次性提醒，按事件变化的提醒只走消息面追加（工具结果 `additionalContexts` 主通道 / `agent/pre-step` 消息兜底）；不硬拦截（human in the loop）（D23，投递面口径见 D59）。
 - **workflow-gates.yml** — 项目根的高危动作清单文件（external/destructive 两组），存在时替代插件默认清单；插件 config 可增删默认项。
 - **票据出口（TICKET EXIT）** — 元规则：任何技能会话结束前，把产出物中可执行但不属于当前会话范围的工作转成票（gh issue create）写入待办；当前会话只做一件事，绝不顺手吞额外工作（D24）。
 - **会话成本模型** — 每会话成本 = 系统提示词（全局缓存≈1/10 价，拆票不受影响）+ 会话内增量（前缀缓存，越走越便宜）+ 冷启动 prefill（零缓存）+ 事实核查（handoff 精简导致的重查）+ 交接读写；最优拆票粒度 = 总成本最小（D25）。
@@ -46,7 +46,7 @@
 - `npm install --prefix ~/.dsh` 会按 ~/.dsh/package.json 重建 node_modules——曾误删 cron-parser/luxon（2026-08-19，装 yaml 时）。现 ~/.dsh/package.json 固定 cron-parser/luxon/yaml 三个依赖；装新依赖务必显式列全或先读 package.json。
 - **DSH 测试/升级通道分工（human 指令，2026-10-01）**：日常测试一律用**源代码检出 + 网页端**（`pnpm run dev:web` / 现有 web URL）；**桌面端（安装版）只用于稳定后的版本升级**——开发中的改动不得先行装上桌面端。任何"装新版本试试"的动作先问自己走的是哪条通道。
 
-## 决策索引（D1–D58）
+## 决策索引（D1–D59）
 
 > 每条一行：**Dn（日期，来源）** — 一句决策 → 指针。有 ADR 的决策以 ADR 为权威叙述；无 ADR 的决策细节与**全部决策行的原文快照**（含历次修订注记）在 [docs/observations.md](docs/observations.md) 决策详档节（#70 迁出，归档不再更新）。
 
@@ -108,6 +108,7 @@
 - **D56（2026-11-06 拍板，#179 入册）** — 注意力经济学作为工作流优化目标轴：门 3 内部改三层分级（L0 自决 / L1 攒批 / L2 立即问，四类恒 L2：D21 外部动作、recovery STOP-and-ask、隐私面、范围扩张/AC 改写/triage 三选一）+ 批末收口卡与委派完成卡双形态（action-cards 缺席时降级为正文收口段、降级显式）；实施分两波 → [ADR-0017](docs/adr/0017-attention-economy.md)
 - **D57（2026-10-20 grill 拍板，2026-11-14 裁决维持，#53 落地）** — PM 组合层基座依赖反转：三层划分维持（forge project = 组合层永存 / DSH 任务板 = 可选执行层 / batch-state.md = 批协议层只管批生命周期不担 PM 职责）；优先级 = 票面 `P0` 标签（#142 单档例外轴，project 侧当红旗列，不另设字段）；L1（依赖关系图，吃原生 blocked-by 边 + frontier.mjs 现算）立即 / L0（看板+里程碑）延后（真出现跨仓 roadmap 需求再开板，前置 = `gh auth refresh -s project`）/ L2、L3 待议；三档降级梯度只钉口径不造载体（不建板、不新建 docs/tickets/、不升格 batch-state.md） → [ADR-0019](docs/adr/0019-pm-layer-on-forge-project.md)
 - **D58（2026-11-17，#185 拆票链 #195–#198 落地）** — 会话归档 v1 = preset standing-mount 维护插件 `session-archive`（缓解宿主会话列表膨胀 1096 形态，**运营缓解非根因修复**）：载体拍板 = cordis-plugin-timer 只当 60s ticker（「tick+gate 可承载任意频率」载体判定不升级上报；三频率语义全在 `computeNextRun`/`effectiveSchedule` 纯函数面）；选择算法 = per-workspace 分组 + 「无 workspace」虚拟组各自保底 10 + 保留期 14/30/60/90 默认 30 + 排除面 pinned/live/subagent/active + cap 护栏组级独立（默认关、示例 900）；**默认关**挂载零副作用、显示层归档不删会话/不自动取消归档/不自动清 pinned、补跑最多一次（错过不补多批）、单实例互斥；v1 无 UI 触发面（模块导出面）；**不装 dsh-schedule**（ADR-0001 先例：会话级提醒冷会话不投递）、**不恢复 scheduled-jobs.mjs 技能同步任务**（#4 退役口径）、不承诺 DSH 设置页 UI、不修上游前端列表分页（缺口留档待实机证据另立上游票）；1096 量级 = seed 夹具判据（合计口径 8 组分布全链路 992/24 对账、全链路毫秒级）+ 实机窗口操作清单备妥（真机前端复现不在 agent 环境） → [ADR-0020](docs/adr/0020-session-archive-v1.md)
+- **D59（2026-11-24，#200 落地）** — 系统提示词会话内逐字节稳定：静态基线（`workflow:gates`）是唯一进系统提示词的提醒节；按事件变化的提醒（含会话级一次性基线）只走消息面追加——工具结果的 `additionalContexts`（主通道）/ `agent/pre-step` 消息（兜底），不得回落 `system-prompt/assemble`。理由 = 前缀缓存成本：系统提示词尾部变一行即让其后的整段会话历史重新 prefill（#200 按请求比对：系统提示词变过的请求整段塌陷率远高于未变请求，且承载几乎全部 uncached token；cacheRead 塌回提示词自身体量——读数区间与复跑配方见票面证据节）——即 D27「persona 低频变更」推广到**提醒投递面**；投递语义单源 = `lib/prompt-notes.mjs` → [#200](https://github.com/ch1bug/dsh-matt-preset/issues/200)
 
 ## 观察记录与历史（迁出指针）
 

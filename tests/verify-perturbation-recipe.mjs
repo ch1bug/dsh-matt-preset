@@ -25,6 +25,16 @@
  * 成本：本用例要跑三次完整 enforcer 套件（~0.8s/次），故只在**配方守卫**这一条上花；它守的
  * 是"所有其它扰动取证可信"这个前提，值得。
  *
+ * ── 副必须保持相对布局（#200，2026-11-24 实测）──────────────────────────────
+ * `workflow-enforcer.mjs` 自 #200 起 `import { createNoteQueue, installNoteDelivery } from
+ * './lib/prompt-notes.mjs'`。配方把副本放到 `.scratch/perturb/` 时，**相对导入的基准随之
+ * 改变**：没有同层的 `lib/prompt-notes.mjs`，副本在 **import 期**就 `ERR_MODULE_NOT_FOUND`，
+ * 套件 `exit=1` 却**一条 `✗` 都打不出来** —— 本守卫会把它读成「配方跑不出真红（假证据）」，
+ * 而真相是**配方自己断链**。故 P3 在写扰动副本的同时，把 `lib/prompt-notes.mjs` 按同一
+ * 相对布局拷到 `<扰动目录>/lib/`（P3c 断言该布局在场且逐字节同源），清理步骤同时删两份
+ * 副本（P5c）。这类「副本布局 ≠ 原布局」的坑同 #79 的「扰动要打在运行时真正读的那份上」：
+ * 取证工具的形态本身会改变被测对象的加载结果，必须先自检。
+ *
  * 本用例自身的非空洞取证（实测记录）：把 `tests/preset-harness.mjs` 的覆写分支停用
  * （即退回"只改测试 import"的旧配方）→ **P4 变红，报 `exit=0`** —— 正是 #71 会话那次假绿的
  * 形态（扰动后套件照样全绿）。还原后逐字节一致、P4 恢复绿。P6 是措辞检查（改字可骗），
@@ -67,7 +77,7 @@
  * 真 git，落 `os.tmpdir()`），并做**对照组**（副本回写保住同一份工作）与**哈希反模式**复刻；
  * 本文件另加 **P7** 钉住上面这段口径**在场**（措辞面，非空洞性由该用例 R3/R4 承担）。
  */
-import { readFile, rm, writeFile, mkdir } from 'node:fs/promises'
+import { readFile, rm, writeFile, mkdir, rmdir } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -108,7 +118,8 @@ else bad('P1. 覆写点缺失', `DSH_MATT_ENFORCER=${hasOverride} | ENFORCER_PLU
 const base = runEnforcerSuite(undefined)
 const baseRed = redIds(base.out)
 if (base.status === 0 && baseRed.length === 0) ok('P2. 未扰动基线全绿（对照组）')
-else bad('P2. 基线非绿，扰动结论不可归因', `exit=${base.status} red=${baseRed.join(',') || '—'}`)
+else bad('P2. 基线非绿，扰动结论不可归因',
+  `exit=${base.status} red=${baseRed.join(',') || '—'}${importFailure(base.out) === '' ? '' : ` | module-load failure: ${importFailure(base.out)}`}`)
 
 // ── P3: 按配方做副本 + 最小扰动，并先做 needle 自检（brief §2 硬约束①）。
 // 副本位置**必须**在仓内可达 `node_modules` 的路径下（配方的 `.scratch/`）：插件 `import 'yaml'`，
@@ -120,7 +131,20 @@ else bad('P3pre. 仓根 .gitignore 缺席', REPO)
 
 const root = SCRATCH
 const copy = join(root, 'enforcer-perturbed.mjs')
+// #200: the plugin imports `./lib/prompt-notes.mjs`; the copy must reproduce
+// that relative layout or it dies at module load (see the header section).
+const LIB_SRC = join(REPO, 'lib', 'prompt-notes.mjs')
+const LIB_COPY = join(root, 'lib', 'prompt-notes.mjs')
+const LIB_DIR = join(root, 'lib')
 await mkdir(root, { recursive: true })
+
+/** First module-load failure line of a suite run, '' when there is none.
+ * An import crash exits before any assertion prints — reporting it separately
+ * keeps it from reading as "the recipe produced no red". */
+const importFailure = (out) => {
+  const hit = /(?:Cannot find (?:package|module) '[^']+'|ERR_[A-Z_]+)/.exec(out)
+  return hit === null ? '' : hit[0]
+}
 try {
   // ── P3: 按配方做副本 + 最小扰动，并先做 needle 自检（brief §2 硬约束①）。
   const src = await readFile(ENFORCER, 'utf8')
@@ -148,6 +172,18 @@ try {
 
   await writeFile(copy, perturbed)
 
+  // ── P3c (#200): the copy keeps the plugin's RELATIVE layout. The plugin
+  // imports `./lib/prompt-notes.mjs`; a copy dropped into `.scratch/perturb/`
+  // without a sibling `lib/` fails at module load — and because that happens
+  // before any assertion prints, P4 would read it as "no red" (measured
+  // 2026-11-24). Copying the module keeps the recipe an actual perturbation.
+  await mkdir(LIB_DIR, { recursive: true })
+  await writeFile(LIB_COPY, await readFile(LIB_SRC))
+  const libLayoutOk = existsSync(LIB_COPY) && (await readFile(LIB_COPY, 'utf8')) === (await readFile(LIB_SRC, 'utf8'))
+  if (libLayoutOk) ok('P3c. 副本保持相对布局：./lib/prompt-notes.mjs 同层在场且逐字节同源（#200）')
+  else bad('P3c. 副本断链：扰动副本的同层 lib/prompt-notes.mjs 缺席或不一致',
+    `copy: ${existsSync(LIB_COPY)} | identical: ${libLayoutOk}`)
+
   // ── P4: 经覆写跑真实套件 → 必须真红，且红在非空洞负例上。
   // 对照 #71 会话实测的假绿形态：只改测试文件 import（不设覆写）时套件全绿。
   const pert = runEnforcerSuite(copy)
@@ -155,27 +191,34 @@ try {
   const nonVacuous = ['V30a', 'V30c', 'V30e'].filter(id => pertRed.includes(id))
   if (pert.status !== 0 && nonVacuous.length === 3)
     ok('P4. 配方真能跑出真红 —— 覆盖 V30a / V30c / V30e 三条非空洞负例', `red=${pertRed.length} 条`)
-  else bad('P4. 配方跑不出真红（假证据）', `exit=${pert.status} | V30a/c/e 命中 ${nonVacuous.join(',') || '—'} | red=${pertRed.slice(0, 8).join(',') || '—'}`)
+  else bad('P4. 配方跑不出真红（假证据）',
+    `exit=${pert.status} | V30a/c/e 命中 ${nonVacuous.join(',') || '—'} | red=${pertRed.slice(0, 8).join(',') || '—'}` +
+    `${importFailure(pert.out) === '' ? '' : ` | module-load failure: ${importFailure(pert.out)}（副本布局断链，不是"没漂移"）`}`)
 
   // ── P5: 摘掉覆写 → 恢复全绿。证明"变红"确由覆写指向的那份造成，
   // 而不是本用例在别处留下了全局副作用。
   const restored = runEnforcerSuite(undefined)
   if (restored.status === 0 && redIds(restored.out).length === 0)
     ok('P5. 摘掉覆写后恢复全绿（变红可归因于覆写，无全局副作用）')
-  else bad('P5. 摘掉覆写未恢复', `exit=${restored.status} red=${redIds(restored.out).join(',') || '—'}`)
+  else bad('P5. 摘掉覆写未恢复',
+    `exit=${restored.status} red=${redIds(restored.out).join(',') || '—'}` +
+    `${importFailure(restored.out) === '' ? '' : ` | module-load failure: ${importFailure(restored.out)}`}`)
 
   // ── P5b: 提交树从未被扰动（扰动只住临时副本）。
   const now = await readFile(ENFORCER, 'utf8')
   if (now === src) ok('P5b. workflow-enforcer.mjs 逐字节未变（扰动只住临时副本）')
   else bad('P5b. 提交树被扰动污染', 'workflow-enforcer.mjs 与读取时不一致')
 } finally {
-  // 清掉副本本身（只删这个文件，不动 `.scratch/` 下别人的东西）。
+  // 清掉两份副本本身（只删这两个文件，不动 `.scratch/` 下别人的东西）。
   await rm(copy, { force: true }).catch(() => {})
+  await rm(LIB_COPY, { force: true }).catch(() => {})
+  // `lib/` 是本配方建的；只在它为空时收掉（ENOTEMPTY = 别人的东西，留着）。
+  await rmdir(LIB_DIR).catch(() => {})
 }
 
-// P5c: 副本文件真的清掉了（不留扰动残骸）。
-if (!existsSync(copy)) ok('P5c. 扰动副本已清理（不留残骸）')
-else bad('P5c. 扰动副本残留', copy)
+// P5c: 副本文件真的清掉了（不留扰动残骸；#200 起含 lib 副本）。
+if (!existsSync(copy) && !existsSync(LIB_COPY)) ok('P5c. 扰动副本已清理（主副本 + lib/prompt-notes.mjs 副本，不留残骸）')
+else bad('P5c. 扰动副本残留', [copy, LIB_COPY].filter(p => existsSync(p)).join(', '))
 
 // P6: 配方文档指向覆写。**这一条是措辞检查，不是非空洞断言** —— 它防的是"头注被改回
 // 只改 import 的旧配方"（#71 会话实测的假绿形态），但改一个字就能骗过它。真正的非空洞
