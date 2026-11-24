@@ -78,9 +78,34 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+// #201 第一跳：交接文档的**组装语义**交给能力仓（`@ch1bug/dsh-handoff`，package.json 精确锁版本）。
+// 本仓只负责 facts（节文本）+ 默认模板（节集合/顺序）；项目可用 `handoff-template.md` 覆盖模板。
+import { assembleHandoffDocument as assembleViaCapability, HandoffError } from '@ch1bug/dsh-handoff'
+import capabilityPackage from '@ch1bug/dsh-handoff/package.json' with { type: 'json' }
+const CAPABILITY_VERSION = capabilityPackage.version
 
 /** Cordis plugin name used by loader diagnostics. */
 export const name = 'handoff-tool'
+
+/** 能力包版本契约：与 package.json 的精确依赖一起构成「版本不符即响亮失败」（#201 AC2）。 */
+export const REQUIRED_CAPABILITY_VERSION = '0.0.1'
+
+/** 项目级交接模板文件名（相对会话 cwd；缺席 = 用内置默认模板，属正常态）。 */
+export const PROJECT_TEMPLATE_FILE = 'handoff-template.md'
+
+/**
+ * 能力包版本守卫：不匹配就走响亮失败，不静默降级。
+ * @param {string} actual `@ch1bug/dsh-handoff` 的 package.json version
+ * @param {string} expected 本仓锁定的精确版本
+ */
+export function assertCapabilityVersion(actual, expected = REQUIRED_CAPABILITY_VERSION) {
+  if (actual !== expected) {
+    throw new Error(
+      `handoff-tool: 能力包版本不符 —— 需要 @ch1bug/dsh-handoff@${expected}，实际 ${actual}。`
+        + '修法：按本仓 package.json 的精确版本重装依赖（npm i），不要用浮动版本。',
+    )
+  }
+}
 
 /** The tool registry, the AgentFactory registry, and the preset roster. */
 export const inject = ['tools', 'agents', 'agentPresets']
@@ -508,6 +533,43 @@ export function sidebarFields(sidebar) {
  *   映射为返回字段与文本）
  * @returns {Promise<string>} 完整交接文档（节间空行分隔；页脚注释由执行面追加）
  */
+/** 默认模板：节集合/顺序与迁移前逐字等价（空节整段省略）。 */
+function defaultTemplate(facts) {
+  return ['invocation', 'prefix', 'body', 'ticketSection', 'snapshot', 'manifest', 'boundary']
+    .filter((key) => facts[key] !== '')
+    .map((key) => `{{${key}}}`)
+    .join('\n\n')
+}
+
+/**
+ * 解析模板：项目级 `<cwd>/handoff-template.md` 优先（策略跟项目走），缺席用内置默认模板。
+ * 文件在场但读不了 / 不是合法 UTF-8 = 响亮失败，不静默降级（S3：降级必须显式声明）。
+ */
+async function resolveTemplate(cwd, facts) {
+  const projectPath = join(cwd, PROJECT_TEMPLATE_FILE)
+  let info
+  try {
+    info = await stat(projectPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') return { template: defaultTemplate(facts), source: 'builtin' }
+    throw new Error(`handoff 模板不可读：${projectPath}（${error?.code ?? error?.message ?? 'unknown'}）`)
+  }
+  if (!info.isFile()) throw new Error(`handoff 模板不是普通文件：${projectPath}`)
+  let buffer
+  try {
+    buffer = await readFile(projectPath)
+  } catch (error) {
+    throw new Error(`handoff 模板不可读：${projectPath}（${error?.code ?? error?.message ?? 'unknown'}）`)
+  }
+  let text
+  try {
+    text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+  } catch {
+    throw new Error(`handoff 模板不是合法 UTF-8：${projectPath}`)
+  }
+  return { template: text, source: projectPath }
+}
+
 export async function assembleHandoffDocument(document, opts = {}) {
   const cwd = opts.cwd ?? process.cwd()
   // Dedupe: the agent's document may already open with the same `# Handoff`
@@ -554,11 +616,17 @@ export async function assembleHandoffDocument(document, opts = {}) {
     }),
   ])
   const boundary = HANDOFF_BOUNDARY.join('\n')
-  // 节间空行分隔。旧实现的 '' 分隔符被 filter(Boolean) 整个吞掉，节与节之间只有单换行
-  //（2026-10-31 基线实测 .scratch/verify168/baseline-assembly.mjs）——顺手修正为可读形状。
-  return [invocation, prefix, body, ticketSection, snapshot, ...(manifest !== '' ? [manifest] : []), boundary]
-    .filter((part) => part !== '')
-    .join('\n\n')
+  // #201：组装语义在能力仓；本仓只提供 facts（节文本）+ 默认模板（节集合/顺序）。
+  const facts = { invocation, prefix, body, ticketSection, snapshot, manifest, boundary }
+  const { template, source } = await resolveTemplate(cwd, facts)
+  try {
+    return assembleViaCapability(facts, { template })
+  } catch (error) {
+    if (error instanceof HandoffError) {
+      throw new Error(`handoff 组装失败 [${error.code}]：${error.message}（模板来源：${source}）`)
+    }
+    throw error
+  }
 }
 
 /** Tool parameter schema for the model-facing call. */
@@ -848,6 +916,7 @@ async function executeHandoff(ctx, args, exec) {
 
 /** Register the model-facing `handoff_tool`. */
 export function apply(ctx) {
+  assertCapabilityVersion(CAPABILITY_VERSION)
   ctx.tools.register({
     name: 'handoff_tool',
     description: [

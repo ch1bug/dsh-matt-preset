@@ -1,6 +1,7 @@
 # 0021 — handoff 能力迁出本仓：能力归能力仓，策略留本仓
 
-Status: proposed（2026-11-24 grill 拍板；实现待迁移票）
+Status: accepted（2026-11-24 grill 拍板；**第一跳（消费方侧）已落地** = 依赖精确锁 + 薄壳 +
+项目级模板覆盖 + 安装器 vendored 依赖；第二跳（tool 行迁出）待做）
 Grill 记录：工作区 `.scratch/handoff-grill.md`（gitignored，未进仓）
 
 ## Context
@@ -42,6 +43,10 @@ Grill 记录：工作区 `.scratch/handoff-grill.md`（gitignored，未进仓）
 - 跨仓 tracker 需项目层路由登记（本检出缺席，属环境侧动作）。
 - 迁移中间态存在「壳 + 库」双版本面，第二跳的触发条件须写死（新仓守卫绿 + 本仓
   `--all` 绿 + 一次真实交接跑通），否则会永久停在中间态。
+- 安装器把该依赖随 payload **vendored**（`bin/` 的 `RUNTIME_DEPS`，与 `yaml` 同路，版本记入
+  `manifest.json`），否则安装副本里插件 `never started`；消费方契约由 `tests/` 下的用例钉住
+  （`tests/verify-handoff-capability-adoption.mjs`：默认模板行为 / 项目模板覆盖 / 坏模板响亮 /
+  版本守卫 / 精确锁）；全量入口在 `scripts/`。
 
 ## Alternatives rejected
 

@@ -4,8 +4,8 @@
  *
  * 两段式：
  *   1) 稳定存储：payload 整目录拷入 $DSH_HOME/.agent-presets/matt/，写版本戳
- *      （VERSION.json / manifest.json），运行时依赖 yaml 随副本走——回滚 = 用
- *      旧版本重新 install（--force 覆盖），旧 tag ↔ 旧 npm 版本一一对应
+ *      （VERSION.json / manifest.json），运行时依赖（yaml / @ch1bug/dsh-handoff）随副本走
+ *      ——回滚 = 用旧版本重新 install（--force 覆盖），旧 tag ↔ 旧 npm 版本一一对应
  *      （docs/RELEASE.md）。
  *   2) 装载挂载：rc.2 的 preset 注册表不做目录扫描（#28 根因），装载机制是
  *      bundle patch——把存储目录经 `dsh plugin --profile <p> add` 链入 profile，
@@ -49,8 +49,8 @@ import { homeRootProblem, targetProblem } from '../lib/safe-target.mjs'
 
 const PKG_DIR = fileURLToPath(new URL('..', import.meta.url))
 const PKG_NAME = 'dsh-matt-preset'
-/** Payload 插件在运行时 import 的依赖（workflow-enforcer → yaml）：随安装副本走。 */
-const RUNTIME_DEPS = ['yaml']
+/** Payload 插件在运行时 import 的依赖（workflow-enforcer → yaml；handoff-tool → @ch1bug/dsh-handoff）。 */
+const RUNTIME_DEPS = ['yaml', '@ch1bug/dsh-handoff']
 
 function die(msg) {
   console.error(`dsh-preset-install: ${msg}`)

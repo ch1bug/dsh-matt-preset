@@ -17,7 +17,7 @@
  *   - 响亮失败（P7–P9）：零展开条目（通配没命中 / 显式条目不存在）报错并点名条目，
  *     安装器 CLI 退出非 0 且不落 store（宁可不装，也不装一半）；
  *   - 正向端到端（P10）：CLI 真装一次，通配命中的文件落进 store、manifest.files 一致
- *     （fixture 自带 `node_modules/yaml` stub，所以不依赖仓外依赖、fresh clone 也不会红）。
+ *     （fixture 自带 `node_modules/yaml` + `node_modules/@ch1bug/dsh-handoff` stub，所以不依赖仓外依赖、fresh clone 也不会红）。
  *
  * #72 落地后加第三层（P11–P17）：语法收敛与通配命中逐文件——
  *   - 通配命中**逐文件**（P11 / P13）：命中目录递归枚举其下的文件进 payload，目录本身
@@ -153,12 +153,16 @@ else bad('P9. installer CLI loudness', `exit=${cli.status} store=${existsSync(st
 
 // ── P10: 正向端到端——通配命中的文件**真的落进 store**（#66 症状的正面证明） ──
 // P4/P8 只证明"规则层"能展开；票面症状是"装完 store 里没有那个文件"，所以这里真装一次。
-// fixture 自带 `node_modules/yaml` stub：安装器的运行时依赖解析锚在来源包自身，有 stub
-// 就走不到仓外 node_modules——因此这条用例在 fresh clone 上也成立（不引入环境门禁）。
-// `manifest.dependencies.yaml` 等于 stub 版本，同时证明"用的正是 fixture 里的 stub"。
+// fixture 自带运行时依赖 stub（`node_modules/yaml` + `node_modules/@ch1bug/dsh-handoff`）：
+// 安装器的运行时依赖解析锚在来源包自身，有 stub 就走不到仓外 node_modules——因此这条用例在
+// fresh clone 上也成立（不引入环境门禁）。`manifest.dependencies.*` 等于 stub 版本，
+// 同时证明"用的正是 fixture 里的 stub"。
 await mkdir(join(FX, 'node_modules', 'yaml'), { recursive: true })
 await writeFile(join(FX, 'node_modules', 'yaml', 'package.json'),
   JSON.stringify({ name: 'yaml', version: '0.0.0-stub' }))
+await mkdir(join(FX, 'node_modules', '@ch1bug', 'dsh-handoff'), { recursive: true })
+await writeFile(join(FX, 'node_modules', '@ch1bug', 'dsh-handoff', 'package.json'),
+  JSON.stringify({ name: '@ch1bug/dsh-handoff', version: '0.0.0-stub' }))
 await writeFile(join(FX, 'package.json'),
   JSON.stringify({ name: 'fx', version: '9.9.9', files: ['root-a.mjs', 'deltas/name-*.txt'] }))
 const okRoot = join(FX, 'store-ok')
@@ -169,10 +173,16 @@ const manifest = existsSync(join(okStore, 'manifest.json'))
   ? JSON.parse(await readFile(join(okStore, 'manifest.json'), 'utf8')) : {}
 const expectedFiles = ['deltas/name-a.txt', 'deltas/name-b.txt', 'root-a.mjs']
 const manifestMatches = JSON.stringify((manifest.files ?? []).slice().sort()) === JSON.stringify(expectedFiles.slice().sort())
-if (fresh.status === 0 && landed && manifestMatches && manifest.dependencies?.yaml === '0.0.0-stub')
+if (
+  fresh.status === 0 &&
+  landed &&
+  manifestMatches &&
+  manifest.dependencies?.yaml === '0.0.0-stub' &&
+  manifest.dependencies?.['@ch1bug/dsh-handoff'] === '0.0.0-stub'
+)
   ok('P10. the installer really ships every glob-matched file (store + manifest.files agree)', (manifest.files ?? []).join(', '))
 else bad('P10. installer positive glob case',
-  `exit=${fresh.status} landed=${landed} files=${JSON.stringify(manifest.files)} yaml=${String(manifest.dependencies?.yaml)} stderr=${(fresh.stderr ?? '').trim().slice(0, 160)}`)
+  `exit=${fresh.status} landed=${landed} files=${JSON.stringify(manifest.files)} yaml=${String(manifest.dependencies?.yaml)} handoff=${String(manifest.dependencies?.['@ch1bug/dsh-handoff'])} stderr=${(fresh.stderr ?? '').trim().slice(0, 160)}`)
 
 // ── P11–P14: 通配命中逐文件、空目录不发货、显式目录仍是一条（#72 拍板口径） ────
 // 旧实现把命中到的目录**当条目**进 payload（store 里的子树靠安装器递归 cp 带上），

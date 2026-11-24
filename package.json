@@ -24,6 +24,7 @@
     "link-deps": "node scripts/link-runtime-deps.mjs"
   },
   "dependencies": {
+    "@ch1bug/dsh-handoff": "0.0.1",
     "yaml": "^2.6.0"
   },
   "files": [
