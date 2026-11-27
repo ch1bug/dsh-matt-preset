@@ -24,7 +24,9 @@ try {
     cwd: repo,
     env: { ...process.env, TEMP: sandbox, TMP: sandbox, TMPDIR: sandbox },
     encoding: 'utf8',
-    timeout: 20000,
+    // #203: 本机实测 verify.mjs 24–29s（历批 9–12.5s），旧 20s 阈值必然 ETIMEDOUT；
+  // 120s 仍保留「不会永远挂」的兜底语义，只是不再把慢机器判成行为回归。
+  timeout: 120000,
     maxBuffer: 2 * 1024 * 1024,
   })
   const output = `${run.stdout ?? ''}${run.stderr ?? ''}`

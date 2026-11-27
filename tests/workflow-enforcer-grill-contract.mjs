@@ -51,10 +51,10 @@ const noteText = (messages) => (messages ?? [])
   .join('\n')
 
 /** Deliver at the fallback seam; returns the note text the step would enter with. */
-const deliverPreStep = async (ctx, agent) => noteText((await waterfall(
+const deliverPreStep = async (ctx, agent, turn = 1) => noteText((await waterfall(
   ctx,
   'agent/pre-step',
-  [{ agent, messages: [], turn: 1, step: 1 }],
+  [{ agent, messages: [], turn, step: 1 }],
   async () => ({ kind: 'enter', messages: [] }),
 ))?.messages)
 
@@ -96,10 +96,25 @@ const gatesText = (sections) => sections.find(s => s.name === 'workflow:gates')?
   check('status-line anchor present', note.includes('现问'))
   check('answer-format anchor present', note.includes('可答：A / 按推荐 / 例外说明'))
   check('time-estimate anchor present', note.includes('≈10 秒'))
-  // sticky: the next step's pre-step delivery still carries it
-  check('sticky across steps', (await deliverPreStep(ctx, agent)).includes('GRILL QUESTION CONTRACT'))
+  // #202: once per TURN (a 75-step single turn used to carry the same ~200-token
+  // contract on every step); a new turn re-delivers it.
+  check('once per turn: second delivery in the same turn carries no contract',
+    !(await deliverPreStep(ctx, agent, 1)).includes('GRILL QUESTION CONTRACT'))
+  check('new turn re-delivers the contract',
+    (await deliverPreStep(ctx, agent, 2)).includes('GRILL QUESTION CONTRACT'))
   // no tool-armed reminder exists here → the primary channel stays silent
   check('no stray note on a tool result', (await deliverPostExecute(ctx, agent)) === '')
+}
+// 1b. #202 escape hatch: `grillContractEveryStep: true` restores per-step delivery.
+{
+  const ctx = makeCtx(); apply(ctx, { grillContractEveryStep: true })
+  const agent = makeAgent()
+  fire(ctx, 'session/event', agent.session, { type: 'tool/call', data: { name: 'skill', arguments: '{"name":"grill-with-docs"}' } })
+  await runAssemble(ctx, agent)
+  check('everyStep: true → first same-turn delivery carries the contract',
+    (await deliverPreStep(ctx, agent, 1)).includes('GRILL QUESTION CONTRACT'))
+  check('everyStep: true → second same-turn delivery ALSO carries it',
+    (await deliverPreStep(ctx, agent, 1)).includes('GRILL QUESTION CONTRACT'))
 }
 // 2. handoff prompt prefix arms grill mode (user/message)
 {

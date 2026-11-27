@@ -107,9 +107,11 @@ function makeCtx() {
   }
   // 生产栈里 tokenMeter 恒在，fold-in evidence 的读数从它来；测试给可测的桩，
   // 否则 contextEvidence 按既有降级语义返回 null，fold-in 场景就变成空洞场景。
+  // #202 起该证据有阈值（默认 0.7：used/contextWindow），桩必须报出 ≥70% 的占用——
+  // 62000/1000000 只有 6%，在新契约下本来就不该出声，继续用旧值会让本场景空洞。
   services.set('tokenMeter', {
     measure: () => ({
-      totalTokens: 62000,
+      totalTokens: 800000,
       baseline: { kind: 'usage', usage: { inputTokens: 40000, cacheReadTokens: 24000 } },
     }),
   })

@@ -244,6 +244,9 @@ const goalSync = new WeakMap()
  * delivery (`agent/pre-step`, one issue per session keeps a session inside one
  * phase anyway). Sticky state therefore stays a repeatable note, not one-shot. */
 const grillMode = new WeakMap()
+/** Turn whose step already carried the sticky grill contract (#202: once-per-turn;
+ *  a single step used to re-push the same ~200-token contract every step of a turn). */
+const lastGrillTurn = new WeakMap()
 
 /** Sessions whose latest call was a REAL push (#71) — armed by the tool/call
  * hook on the push trigger's structured surface, consumed at the next
@@ -1396,6 +1399,27 @@ export function contextEvidence(agent, ctx) {
   return parts.join(' ')
 }
 
+/** Default threshold for the measured context evidence: only emit the
+ *  `context: … used …` line once the window is actually getting tight (#202).
+ *  Rationale: the fold-in claim is about fitting more work into the window; at 5% used
+ *  the line is pure noise, and `FOLD_KEYWORDS` re-arms it on common words
+ *  (上下文 / 窗口 / 评估), so the old behaviour refreshed it every step. */
+export const DEFAULT_CONTEXT_EVIDENCE_THRESHOLD = 0.7
+
+/** Measured window usage ratio in [0,1]; 0 when unmeasurable.
+ *  The evidence line is a MEASURED value — with no measurement there is nothing to show. */
+export function contextUsageRatio(agent, ctx) {
+  try {
+    const meter = ctx.get('tokenMeter')
+    const used = meter?.measure(agent.session)?.totalTokens
+    const capacity = agent.session.requestContext?.()?.contextWindow
+    if (typeof used === 'number' && used > 0 && typeof capacity === 'number' && capacity > 0) {
+      return used / capacity
+    }
+  } catch { /* measurement is best-effort */ }
+  return 0
+}
+
 /** Baseline reminder text (short — never dominates a request). */
 function baselineText() {
   return [
@@ -1503,11 +1527,18 @@ export const INJECTIONS = [
  * The scope verdict is the one recorded by this mount's static assemble hook; a
  * reminder armed before the first request (a user/message declaration) is still
  * dropped correctly here, once the persona is known. */
-async function reminderNotes(agent, config, ctx, includeGrill, inScope) {
+async function reminderNotes(agent, config, ctx, includeGrill, inScope, turn) {
   if (config.scope !== 'all' && inScope.get(agent.session) !== true) return null
   const parts = []
   if (includeGrill && grillMode.get(agent.session) === true && config.grillContract !== false) {
-    parts.push(grillContractText())
+    // #202: once per turn by default (the contract is ~200 tokens; re-pushing it on
+    // every step of a 75-step turn was ~15k tokens of noise). `grillContractEveryStep`
+    // restores the old per-step behaviour for callers that rely on it.
+    const everyStep = config.grillContractEveryStep === true
+    if (everyStep || lastGrillTurn.get(agent.session) !== turn) {
+      lastGrillTurn.set(agent.session, turn)
+      parts.push(grillContractText())
+    }
   }
   const call = lastCall.get(agent.session)
   if (call !== undefined) {
@@ -1552,8 +1583,15 @@ async function reminderNotes(agent, config, ctx, includeGrill, inScope) {
   }
   if (foldIntent.get(agent.session) === true && config.contextEvidence !== false) {
     foldIntent.delete(agent.session) // consume: one evidence line per claim
-    const evidence = contextEvidence(agent, ctx)
-    if (evidence !== null) parts.push(evidence)
+    // #202: threshold gate — the line is a measured value and only earns its tokens
+    // when the window is actually tight. Unmeasurable → nothing measured → no line.
+    const threshold = typeof config.contextEvidenceThreshold === 'number'
+      ? config.contextEvidenceThreshold
+      : DEFAULT_CONTEXT_EVIDENCE_THRESHOLD
+    if (contextUsageRatio(agent, ctx) >= threshold) {
+      const evidence = contextEvidence(agent, ctx)
+      if (evidence !== null) parts.push(evidence)
+    }
   }
   if (ticketClosed.get(agent.session) === true && config.ticketClosedCheck !== false) {
     ticketClosed.delete(agent.session) // consume: one nudge per close
@@ -1931,10 +1969,10 @@ export function apply(ctx, config = {}) {
   /** Turn the armed state into ONE note for this delivery point. Runs inside
    * the delivery listener's `next()`; a bug here must never fail the tool
    * result or brick the step (the same containment the old assemble hook had). */
-  const produceNotes = async (agent, includeGrill) => {
+  const produceNotes = async (agent, includeGrill, turn) => {
     if (agent === undefined || agent.session === undefined) return
     try {
-      const text = await reminderNotes(agent, cfg, ctx, includeGrill, inScope)
+      const text = await reminderNotes(agent, cfg, ctx, includeGrill, inScope, turn)
       if (text !== null) notes.push(agent, text)
     } catch (error) {
       ctx.logger(name).warn(String(error?.stack ?? error))
@@ -1942,15 +1980,15 @@ export function apply(ctx, config = {}) {
   }
   // Primary channel: arming events are tool calls, so the reminder rides the
   // arming call's own result. The sticky grill contract is NOT re-pushed here
-  // (it is the fallback channel's, once per step — see below).
+  // (it is the fallback channel's, once per turn — see below).
   ctx.on('tools/post-execute', async (exec, _result, next) => {
-    await produceNotes(exec?.agent, false)
+    await produceNotes(exec?.agent, false, undefined)
     return next()
   })
   // Fallback channel: the reminders no tool can carry (declarations /
   // close-outs / grill contract) — and the safety net for a step with no call.
   ctx.on('agent/pre-step', async (payload, next) => {
-    await produceNotes(payload?.agent, true)
+    await produceNotes(payload?.agent, true, payload?.turn)
     return next()
   })
 

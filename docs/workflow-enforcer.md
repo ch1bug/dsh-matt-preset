@@ -40,7 +40,9 @@ surface — the **primary channel** is the tool result that armed it
 channel** is an appended `agent/pre-step` message for the reminders no tool can
 carry (text declarations / close-outs, plus the sticky grill contract). A note is
 one-shot: `drain` takes it and clears it; the grill contract is the one sticky
-exception (re-delivered at the fallback seam each step while grill mode lasts).
+exception, re-delivered at the fallback seam **once per turn** while grill mode
+lasts (#202: it used to be once per step — a 75-step turn carried the same
+~200-token contract on every step; `grillContractEveryStep: true` restores that).
 
 Why the channel is a contract, not a preference (#200): the provider's prefix
 cache matches the **request prefix** (system + tools + messages), so one changed
@@ -111,13 +113,18 @@ face is the text layer.
   counts); a row missing any element is BLOCKED, not done.
 - A fold-in or context-capacity claim in the conversation (关键词：
   并入/评估/容量/上下文/窗口…, see `FOLD_KEYWORDS`) gets the **measured context
-  evidence** line (`context: 62k used / 1000k (6%) · cache-read 38% (latest-request)`).
+  evidence** line (`context: 62k used / 1000k (6%) · cache-read 38% (latest-request)`)
+  **only once the window is actually tight** (#202: `used / contextWindow >=`
+  `contextEvidenceThreshold`, default `0.7`; unmeasurable → no line — the evidence is a
+  measured value). At 5% used the line was pure noise, and re-arming on common words
+  refreshed it on every step.
   The same numbers are available on demand: the model-invoked **`context_status`**
   tool returns them whenever the agent asks (or the human asks about the window).
 - A grill/triage session (a skill call in the grill family, or a prompt starting
   `/grill` / `/triage`) gets the **GRILL QUESTION CONTRACT** re-delivered as a
-  note message at `agent/pre-step` on every step while the mode lasts (the
-  sticky fallback face — a grill session may make no tool call at all): one
+  note message at `agent/pre-step` **once per turn** while the mode lasts (the
+  sticky fallback face — a grill session may make no tool call at all; #202: per-turn,
+  not per-step; `grillContractEveryStep: true` restores per-step): one
   decision per message, status line, four-piece block, time
   estimate, opt-in batch only on request.
 - A **real push call** (#71) **or a real commit call** (#121; both structured —
@@ -486,8 +493,10 @@ config:
   scope: all                     # inject everywhere (default: only where the marker appears)
   marker: ask-matt               # the marker string that scopes injection (default)
   baseline: true                 # the static baseline section in the system prompt (default true)
-  grillContract: true            # GRILL QUESTION CONTRACT in grill/triage sessions (default true)
+  grillContract: true            # GRILL QUESTION CONTRACT in grill/triage sessions (default true; once per turn since #202)
+  grillContractEveryStep: false  # #202 escape hatch: re-push the contract on EVERY step of a turn (default false)
   contextEvidence: true          # measured context line on a fold-in / capacity claim (default true)
+  contextEvidenceThreshold: 0.7  # #202: only emit that line once used/contextWindow >= this ratio (default 0.7)
   ticketClosedCheck: true        # fresh-subagent spot check after a ticket close (default true)
   ticketCreatedCheck: true       # ONE ISSUE PER SESSION after a ticket create (default true)
   batchCloseCheck: true          # AUTO-HANDOFF nudge on a batch close-out (default true)
@@ -506,6 +515,11 @@ config:
 > The 「What it injects」 list above and this block are asserted against
 > `INJECTIONS` by `tests/verify-enforcer.mjs` V24 — a new injection or knob that
 > nobody documents goes red, the same doc↔code discipline as V17/V23c.
+
+提醒通道本身由 `tests/` 下的三条守卫钉住（快集唯一入口在 `scripts/`）：
+`verify-prompt-stability.mjs`（不进系统提示词 + 逐字节稳定）、
+`workflow-enforcer-grill-contract.mjs`（契约每 turn 一次 / `grillContractEveryStep` 逃生口）、
+`verify-enforcer-noise.mjs`（`contextEvidenceThreshold` 阈值 / 关闭 / 不可测量不出声）。
 
 ## Notes
 
