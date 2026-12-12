@@ -42,7 +42,8 @@
  *
  * #172 item1（tracker 单源回读）：定向节凭据为票号（`凭据：#<票号>`）时，tool 在拼装前
  * 经 `gh issue view` 回读票面实值（标题/状态/标签/URL）生成「票面回读」节（#144 起触发
- * 面扩为凭据行**或**定向节第一个 #<n> 引用，见下方 #144 段）——定向节里经
+ * 面扩为凭据行或定向节票号引用，见下方 #144 段；#1743 ② 起批次凭据的引用解析见
+ * `resolveTicketTarget`）——定向节里经
  * 转抄的票面字段（标签笔误 / 计数漂移 / 哈希软化，IRIS #1539/#1546/#1532）从此有机械
  * 判据裁定：与本节不符以本节为准。回读失败写「回读失败：<原因>」响亮标记，不静默降级为
  * 转抄值；票面正文内的计数/哈希等生成后仍会漂移的字段，节内显式标「生成后漂移，子会话
@@ -52,12 +53,29 @@
  * 过滤面与源码消费锚——真 execFile 的 env 子进程传递不在守卫断言面，显式声明）+
  * tests/verify.mjs Track A（真挂具，成功/失败两态都响亮断言）。
  *
+ * #1743（批AF retro 缺陷族，2026-11-09 票；DSH 侧）三处拼装面收敛：
+ *   ① 双节并存 → **响亮拒绝**：作者正文（含定向节）出现工具自产节标题
+ *      （`TOOL_SECTION_TITLES` 正典：环境快照/产物清单/票面回读/交接边界，含裸基名）时，
+ *      拼装在写盘/建子会话之前抛错并给修法——手写副本会与 tool 追加版并存成双节且常互相
+ *      矛盾（IRIS #1581/#1721 实锤：两段快照/清单各说一词，子会话靠机械校验消歧白耗一轮）。
+ *      围栏代码块内的引用示例不算手写节（不误伤「引用上个交接」的正文）。
+ *   ② 批次凭据回读节挂错票号 → `resolveTicketTarget` 四级判定：凭据行票号 > 显式
+ *      `本票：#<n>` 标记 > 定向节唯一 `#<n>` 引用 > **多引用不猜**（整节缺席 + 未核信号
+ *      点名候选；批AF #1560 实证：旧「第一个 #<n>」把「上票结束点 #1728」顶着 tracker
+ *      实值背书——比缺席更糟）。标题行不参与引用扫描（消掉 #144 复审①的 2026 标题误命中）。
+ *   ③ 产物清单 sha256 = 生成时刻现算（#168 已修，本票只补**跨代**守卫 arm：生成→改文件→
+ *      再生成，两次哈希不同且第二次 = 现值——T18）。
+ *   ④ `HANDOFF_BOUNDARY` 补一句布景断言读数纪律（断言 → 现查命令 + 读数；无读数标「未核」），
+ *      与 #159 现场事实、#133 候选判据读数并列（守卫 T19）。
+ * 守卫：tests/verify-handoff-tool.mjs T16–T19；扰动真红记录 .scratch/1743-red-mutation.log。
+ *
  * #144 调用前防呆（IRIS 2026-10-11 同票重复 handoff 的兜底，#45 AC③）：在既有 tri-state
  * （#44，只覆盖「首 turn 未起」）之上追加「调用前」判定——现有实现完全不看交接文档指向
  * 哪张票、那张票是否已关，父会话主观认为失败而首 turn 实际起过时重复 handoff 顺畅通过
  * （IRIS 22:48 事故形态）。四件：
- *   ① 票号提取：优先凭据行（TICKET_CREDENTIAL_RE 的 `凭据：#<票号>`），退而在定向节扫
- *      第一个 `#<n>` 引用；都落空 =「票号提取不到」（unverified，不阻断）。
+ *   ① 票号提取：优先凭据行（TICKET_CREDENTIAL_RE 的 `凭据：#<票号>`），批次凭据退而按
+ *      `resolveTicketTarget` 解析本票票号（#1743 ②：显式 `本票：#<n>` > 唯一引用 > 多引用
+ *      不猜）；都落空 =「票号提取不到」（unverified，不阻断）。
  *   ② 已关告警：回读 state=CLOSED → 结构化字段 `ticketClosed: <n>` + 文本告警（字段给
  *      机械断言，不只靠文本）。
  *   ③ 二次判定：同一会话对同一票第二次 handoff → 独立字段 `duplicateTicket: <n>`（与
@@ -124,6 +142,40 @@ export const CREDENTIAL_FORMATS = {
   ticket: '凭据：#<已落票票号>',
 }
 
+// #1743 ①：工具自产节的标题正典（单点定义；各 builder、碰撞检测与守卫共用同一字面）。
+// 作者正文里出现同名/裸基名 heading 时拼装面**响亮拒绝**——手写副本会与工具追加版并存成
+// 双节且常互相矛盾（IRIS #1581/#1721 实锤）。检测发生在写盘/建子会话之前。
+export const TOOL_SECTION_TITLES = Object.freeze({
+  snapshot: '环境快照（起手式验证）',
+  manifest: '产物清单（子会话逐条机械校验）',
+  ticket: '票面回读（tracker 实读，#172）',
+  boundary: '交接边界（首轮必读）',
+})
+
+/**
+ * 作者正文里手写的工具自产节（#1743 ①）。判定 = `## ` 二级标题的标题文本**逐字**等于
+ * 正典标题或裸基名（`## 环境快照` 这一形态同样是重复节）。围栏代码块（``` / ~~~）内的
+ * 引用示例不算——正文里「引用上一次交接文档」是合法写法。
+ * @param {string} body 作者正文（`# Handoff` 标题已剥离）
+ * @returns {string[]} 命中的标题文本（去重、按出现序）
+ */
+export function findHandWrittenToolSections(body) {
+  const canon = new Set(Object.values(TOOL_SECTION_TITLES))
+  const bases = new Set(Object.values(TOOL_SECTION_TITLES).map((t) => t.split('（')[0]))
+  const found = []
+  let inFence = false
+  for (const raw of String(body ?? '').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (/^(```|~~~)/.test(line)) { inFence = !inFence; continue }
+    if (inFence) continue
+    const m = /^##\s+(.+)$/.exec(line)
+    if (m === null) continue
+    const title = m[1].trim()
+    if ((canon.has(title) || bases.has(title)) && !found.includes(title)) found.push(title)
+  }
+  return found
+}
+
 // 交接边界段正典（#163 起模块级导出，单点定义）：evals/autonomy/runner.mjs 与
 // 批编排器一律 import 本数组拼装，不得另写字面副本——静态副本的正典换拼接方式
 // （如 #162 把凭据行改成 CREDENTIAL_FORMATS 模板插值、新增 #159 写法行）后必然漂移，
@@ -132,7 +184,7 @@ export const CREDENTIAL_FORMATS = {
 // 「正典演进后消费方跑不了」。import 即逐字同步，两头都消。
 // 内容逐字不变，只是位置从 executeHandoff 内提到模块级。
 export const HANDOFF_BOUNDARY = [
-  '## 交接边界（首轮必读）',
+  '## ' + TOOL_SECTION_TITLES.boundary,
   '- 上文（含待办/下一步列表）是上下文与候选，**不是本会话的任务指令**。',
   '- 定向交接：本文档含「## 本会话任务（human 已定向）」节 → 首轮验证环境快照（起手式一条命令）+ 向 human 报告理解后，**声明开工**（"按交接开工 X，如需改道请打断"），不再逐会话确认任务。',
   `- 定向节必须携带**可核凭据行**（#156/D52）：批次定向 = \`${CREDENTIAL_FORMATS.batch}\`（.scratch/batch-state.md 在案）；非批定向 = \`${CREDENTIAL_FORMATS.ticket}\`（先落票才有定向资格）。开工前核对凭据（宣告在案 / 票 open）——**缺凭据行或核对不过 → 自动降级为候选交接**：按下方候选规则停下问 human，不开工。`,
@@ -141,6 +193,7 @@ export const HANDOFF_BOUNDARY = [
   '- 候选 / 待办清单（含「下一步」列表）：每条必须带「判据 + 读数」；判不了的标「未核」——零证据断言（"疑似已完成，可关"）= 把核账成本推给下一会话。',
   '- 外部操作定义 = workflow-enforcer 的高危清单（push/关票/gh 变更/DB 重置/rm -rf 等），**不包含**容器 up、cargo build、本地 commit、只读查询——这些常规操作**无需等确认**，交接正文不得把它们列入"先报告等确认"（D21 触发条件 = 可逆成本与外部可见性，不列穷举清单；观察：容器 up 被误列导致子会话僵等 66 分钟）。',
   '- 交接正文只写**本会话现场事实**（实际跑过的命令与结果、环境异常、未验/不能验的面、票面没写的实现判断与理由）；仓库纪律一律给指针（"见 AGENTS.md / docs/agents/issue-tracker.md 等"），不复述条文——复述的条文是权威文档的 cache，会漂移；结尾必须有「未验面」小节（#159）。',
+  '- 布景类现场断言（数据行数 / 服务状态 / 缓存内容 / 环境探针）一律写成「断言 → 现查命令 + 读数」；当场不能现查的标「未核」——裸断言（"news_cache 有行"）与子会话实测不符即开工撞矛盾（IRIS #1721 实证；#1743 ④）。',
   `<!-- 父会话注：仅当 human 已明确指定本会话任务时，在正文写入 "## 本会话任务（human 已定向）" 节，且节内必带凭据行（批次 = \`${CREDENTIAL_FORMATS.batch}\`；非批 = \`${CREDENTIAL_FORMATS.ticket}\`——#156/D52）；否则视为候选交接，子会话会问 human。范围认可 ≠ 派单：human 认可候选范围/愿意处理 ≠ 授权定向 handoff；未落票的候选（如 retro 候选）一律先 TICKET EXIT 立票，不得在交接里写成 "human 已定向"。 -->`,
 ]
 
@@ -218,7 +271,7 @@ async function buildSnapshotSection(cwd) {
       : `${branch.out} @ ${head.out}`
   const worktree = status.ok ? summarizeStatus(status.out) : `探针失败：${status.reason}`
   return [
-    '## 环境快照（起手式验证）',
+    '## ' + TOOL_SECTION_TITLES.snapshot,
     '<!-- 本节由 handoff_tool 生成时自动填 git 探针实值（#168：父会话不手填）；新会话起手式：git log/status 对照以下快照，不一致以实际为准 -->',
     `- 分支/HEAD: ${branchHead}`,
     `- 工作树: ${worktree}`,
@@ -285,7 +338,7 @@ async function buildManifestSection(artifacts, cwd) {
     lines.push(`- \`${rel}\` sha256:${sha256}`)
   }
   return [
-    '## 产物清单（子会话逐条机械校验）',
+    '## ' + TOOL_SECTION_TITLES.manifest,
     '<!-- 每行格式：`<相对路径> sha256:<64位十六进制>`，哈希由 handoff_tool 对声明 path 现算、路径归一化为基准目录内相对路径（#168：占位行不再存在）。子会话开工前逐条校验存在性+哈希（sha256sum / Get-FileHash）；任一缺失或不符 → 报告并停下，不开工。 -->',
     ...lines,
   ].join('\n')
@@ -297,26 +350,47 @@ async function buildManifestSection(artifacts, cwd) {
 // 本节让 tool 在拼装前自己读 tracker（gh issue view 一族，只读），转抄字段从此有单源。
 
 /** 定向节凭据行的票号提取（非批定向 = `凭据：#<票号>`，#156/D52 的票号形态）。批次凭据
- *  （`凭据：批次 <宣告id>`）与凭据行缺失都不匹配 → 无 tracker 回读对象，整节缺席。
- *  模块内单点：提取行为由 tests/verify-handoff-tool.mjs T9（reader 调用观察）钉住，
+ *  （`凭据：批次 <宣告id>`）与凭据行缺失都不匹配 → 进入下方 `resolveTicketTarget` 的批次解析。
+ *  模块内单点：提取行为由 tests/verify-handoff-tool.mjs T9/T13/T17（reader 调用观察）钉住，
  *  暂无第二消费者——等真消费者出现再导出（#172 复审④ 裁决：不预置 API 面）。 */
 const TICKET_CREDENTIAL_RE = /凭据[:：]\s*#\s*(\d+)/
 
+/** #1743 ②：批次定向里本票票号的**显式标记**（`本票：#<n>` / `本票号：#<n>`）——父会话
+ *  可无歧义指定回读/防呆对象；优先于「定向节唯一 #<n> 引用」的启发式。 */
+const TICKET_SUBJECT_RE = /本票(?:号)?[:：]\s*#?\s*(\d+)/
+
 /**
- * #144 调用前防呆的票号提取：优先凭据行（`凭据：#<票号>`），退而在定向节扫**第一个**
- * `#<n>` 引用（票面：「优先取『本会话任务』节内出现的那个」）；都落空 → undefined =
- * 「票号提取不到」（unverified，不阻断）。提取范围只在定向节：批次凭据无单票对象，正文
- * 其他位置的票号引用（如「复用 #172 的机器」）不是交接目标，当目标会误告警。
- * `#\s*(\d+)` 的已知边界（#144 复审①）：数字开头的 markdown 标题会命中并按第一引用处理
- * （实测：`## 2026-11-01 计划` → "2026"、`### 144 相关链接` → "144"）；非数字开头的标题
- * （`## 本会话任务…`）不命中。误命中方向保守——告警不阻断，且凭据行在场时优先级更高。
- * #172 与 #144 共用本函数的同一个提取结果（buildTicketSection 一次读取既造回读节又出
- * 防呆信号，不双读）。
+ * #144 调用前防呆 + #172 回读的票号解析（两者共用同一结果，不双读）。判定顺序（#1743 ②）：
+ *   ① 凭据行票号形态 `凭据：#<n>`（单票定向，最高优先——#144/#172 原口径不变）；
+ *   ② 显式标记 `本票：#<n>` / `本票号：#<n>`（批次定向里无歧义指定本票）；
+ *   ③ 定向节（**排除 markdown 标题行**）里唯一的 `#<n>` 引用 → 视为本票（#144 原启发式，
+ *      在唯一时等价且安全）；
+ *   ④ 多个不同票号 → **不猜**：返回 candidates，回读节整节缺席 + 未核信号点名候选。
+ *      批AF #1560 实证：旧「第一个 #<n>」把「上票结束点 #1728」写进回读节并顶着
+ *      「tracker 实值、以本节为准」背书——比缺席更糟（错值背书 vs 无背书）。
+ * 提取范围只在定向节：正文其它位置的票号引用（如「复用 #172 的机器」）不是交接目标，
+ * 当目标会误告警/误造回读节。`#\s*(\d+)` 的已知边界（#144 复审①「数字标题命中」）由 ③
+ * 的标题行排除消掉：`## 2026-11-01 计划` 一类标题不参与票号解析。
+ * @param {string} directedSection 定向节原文（'' = 无定向节）
+ * @returns {{ticket?: string, candidates?: string[]}} ticket = 解析出的本票票号；
+ *   candidates = 多引用歧义时的候选票号（ticket 同时缺席）
  */
-function extractTicketNumber(directedSection) {
+function resolveTicketTarget(directedSection) {
   const fromCredential = TICKET_CREDENTIAL_RE.exec(directedSection)?.[1]
-  if (fromCredential !== undefined) return fromCredential
-  return /#\s*(\d+)/.exec(directedSection)?.[1]
+  if (fromCredential !== undefined) return { ticket: fromCredential }
+  const fromMarker = TICKET_SUBJECT_RE.exec(directedSection)?.[1]
+  if (fromMarker !== undefined) return { ticket: fromMarker }
+  const refs = []
+  for (const line of String(directedSection ?? '').split(/\r?\n/)) {
+    if (/^\s*#{1,6}\s/.test(line)) continue // 标题行不是本票声明（消 #144 复审① 数字标题误命中）
+    for (const m of line.matchAll(/#\s*(\d+)/g)) {
+      const n = m[1]
+      if (n !== undefined && !refs.includes(n)) refs.push(n)
+    }
+  }
+  if (refs.length === 1) return { ticket: refs[0] }
+  if (refs.length > 1) return { candidates: refs }
+  return {}
 }
 
 const GH_TICKET_TIMEOUT_MS = 10_000
@@ -391,9 +465,10 @@ function ghTicketReader(ticket, cwd) {
  * tracker 实值——转抄字段与本节不符时以本节为准（产出以回读值为准并标记）；票面正文内的
  * 计数/哈希/AC 勾选态等生成后仍会漂移，节内显式标「生成后漂移，子会话以实读为准」。
  * 回读失败 = 「回读失败：<原因>」响亮行 + 实读规约，**不静默降级为转抄值**。无票号
- * （候选 / 批次定向且无引用）→ 返回 ''（整节缺席，与 #168 产物清单同构：没有 tracker
- * 对象就不造该节），**但** #144 防呆仍响亮出「未核」信号——整节缺席是文档面形状，
- * unverified 是返回值面读数，两者不互相吞。
+ * （候选 / 批次定向且无引用 / 批次定向多引用不猜）→ 返回 ''（整节缺席，与 #168 产物清单
+ * 同构：没有 tracker 对象就不造该节），**但** #144 防呆仍响亮出「未核」信号——整节缺席是
+ * 文档面形状，unverified 是返回值面读数，两者不互相吞。批次凭据的票号解析见
+ * `resolveTicketTarget`（#1743 ②：显式 `本票：#<n>` > 唯一引用 > 多引用不猜）。
  *
  * #144 信号（经 guard.signal 收集，executeHandoff 映射为返回字段）：
  *   - 回读 state=CLOSED → `{ kind:'ticketClosed', ticket }`
@@ -409,13 +484,16 @@ function ghTicketReader(ticket, cwd) {
  *   #144 防呆缝：signal = 信号收集（executeHandoff 传收集器），handedOff = 会话内记忆探针
  */
 async function buildTicketSection(directedSection, cwd, reader, guard) {
-  const ticket = extractTicketNumber(directedSection)
+  const target = resolveTicketTarget(directedSection)
+  const ticket = target.ticket
   if (ticket === undefined) {
     guard?.signal?.({
       kind: 'ticketCheckUnverified',
       reason: directedSection === ''
         ? '无定向节（候选交接），无票号对象'
-        : '定向节无票号凭据且无 #<n> 引用（批次定向？），无单票对象',
+        : target.candidates !== undefined
+          ? `批次凭据定向节含多个票号引用（${target.candidates.map((n) => `#${n}`).join('、')}），无法唯一确定本票票号——工具不猜（防把上票/关联票误背书成 tracker 实值）；修法：在定向节写一行「本票：#<本票票号>」或用票号凭据「凭据：#<票号>」重调`
+          : '定向节无票号凭据且无 #<n> 引用（批次定向？），无单票对象',
     })
     return ''
   }
@@ -430,7 +508,7 @@ async function buildTicketSection(directedSection, cwd, reader, guard) {
     guard?.signal?.({ kind: 'ticketClosed', ticket })
   }
   const header = [
-    '## 票面回读（tracker 实读，#172）',
+    '## ' + TOOL_SECTION_TITLES.ticket,
     '<!-- 本节由 handoff_tool 生成时经 `gh issue view` 回读 tracker 实值（转抄字段不手填）。定向节与正文里经转抄的票面字段（标题/标签/计数/哈希）若与本节不符，以本节为准。 -->',
   ]
   if (!read.ok) {
@@ -578,6 +656,19 @@ export async function assembleHandoffDocument(document, opts = {}) {
   const prefix = `# Handoff${focusSuffix}`
   let body = String(document ?? '').trim()
   if (body.startsWith(prefix)) body = body.slice(prefix.length).replace(/^\s*\n/, '')
+  // #1743 ①：作者正文不得手写工具自产节（会与拼装时追加的工具版并存成双节/互相矛盾）。
+  // 拒绝必须在此处发生——在写文件 / 建子会话之前（与凭据门同一位置）。
+  const handWritten = findHandWrittenToolSections(body)
+  if (handWritten.length > 0) {
+    throw new Error(
+      `交接正文包含 handoff_tool 自产节标题（#1743 结构校验，响亮拒绝）：${handWritten.map((t) => `「## ${t}」`).join('、')}。`
+      + '这四节由工具在拼装时追加并机械填充（环境快照 = git 探针实值；产物清单 = 声明 path 现算 sha256；'
+      + '票面回读 = gh 实读；交接边界 = 正典），手写副本必与工具版并存成双节甚至互相矛盾'
+      + '（IRIS #1581 / #1721 实锤：子会话靠机械校验消歧、白耗一轮）。'
+      + '修法：从 document 正文（含定向节）删除这些节后重调——要保留的现场事实改写进普通小节'
+      + '（如「## 现场事实」），别用工具节标题；围栏代码块内的引用示例不触发本拒绝。',
+    )
+  }
   // Gate-4 父会话强约束（2026-09-02 IRIS 观察）+ #156/D52 定向凭据：与旧实现逐字同门，
   // 只是落点从 executeHandoff 挪进拼装面（拒绝仍发生在写盘 / 建子会话之前）。
   const isAssignment = body.includes('## 本会话任务（human 已定向）')
@@ -636,7 +727,7 @@ const handoffSchema = {
     document: {
       type: 'string',
       description:
-        'The handoff markdown to carry into the next session: a summary of the current conversation, a "suggested skills" section naming skills the next session should invoke, references to artifacts by path/URL (do not duplicate their content), and NO sensitive data (redact API keys, passwords, PII). Session-local content lives HERE: confirmed decisions, next steps (every candidate/pending item with 判据 + 读数, unverifiable ones marked 未核 — the appended boundary enforces this), and environment claims each as a `命令 → 输出` line (a bare environment claim once shipped a false verdict — D26). For directed handoffs the tool pins a `/<skill>` invocation line above the title — DSH\'s skill system auto-injects the contract; declare `skill` and compose the directed section. The tool machine-fills the appended sections — 环境快照 (git probe values, #168), 产物清单 (only when `artifacts` is declared; sha256 computed by the tool), 票面回读 (only when the directed credential is a ticket number `凭据：#<票号>`; the tool reads title/state/labels from the tracker via `gh issue view` at generation time and the section, not the transcribed values, is authoritative — #172), and 交接边界 — do not duplicate or hand-fill them. Transcribed ticket fields that the tool cannot know (counts, hashes inside the ticket body) are marked 生成后漂移 — the child session re-reads the tracker for those.',
+        'The handoff markdown to carry into the next session: a summary of the current conversation, a "suggested skills" section naming skills the next session should invoke, references to artifacts by path/URL (do not duplicate their content), and NO sensitive data (redact API keys, passwords, PII). Session-local content lives HERE: confirmed decisions, next steps (every candidate/pending item with 判据 + 读数, unverifiable ones marked 未核 — the appended boundary enforces this), and environment claims each as a `命令 → 输出` line (a bare environment claim once shipped a false verdict — D26). For directed handoffs the tool pins a `/<skill>` invocation line above the title — DSH\'s skill system auto-injects the contract; declare `skill` and compose the directed section. The tool machine-fills the appended sections — 环境快照 (git probe values, #168), 产物清单 (only when `artifacts` is declared; sha256 computed by the tool), 票面回读 (only when the directed credential is a ticket number `凭据：#<票号>`; for a batch credential the tool reads the directed section\'s `本票：#<票号>` marker, else its sole `#<n>` reference — multiple references fail closed as unverified instead of guessing, #1743), and 交接边界 — do not duplicate or hand-fill them: a document already carrying one of these section headings fails the call loudly with the fix (#1743). Transcribed ticket fields that the tool cannot know (counts, hashes inside the ticket body) are marked 生成后漂移 — the child session re-reads the tracker for those.',
     },
     artifacts: {
       type: 'array',

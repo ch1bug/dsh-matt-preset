@@ -35,6 +35,15 @@
  *   T15 #144 执行面接线源码锚（handedOff 探针 / 信号收集 / 记忆 add / 字段文本映射 /
  *       sidebar 消费）；⚠ declare：真执行面（真挂具、记忆跨调用、Track A）不在本守卫
  *       断言面——接线由锚 + T10–T14 真函数注入面组合钉住，显式声明
+ *   T16 #1743 ① 正文手写工具自产节（4 正典标题 + 4 裸基名 + 定向节内）→ 响亮拒绝点名
+ *       标题/修法；反向：围栏代码块内引用示例与作者自有标题不误伤
+ *   T17 #1743 ② 批次凭据本票票号解析：显式 `本票：#<n>` > 定向节唯一 `#<n>` 引用 >
+ *       多引用不猜（回读节缺席 + 未核信号点名候选）；正文别处引用不参与（#144 面防回归）、
+ *       标题行不误命中（#144 复审① 收敛）
+ *   T18 #1743 ③ 产物清单 sha256 跨代现算：生成 → 改文件 → 再生成，两代哈希不同且各自 =
+ *       独立现算（#168 已修，本 arm 防回归）
+ *   T19 #1743 ④ 交接边界含布景断言读数纪律（断言 → 现查命令 + 读数；无读数标「未核」）
+ *       且工具产出携带该行（#1721 写数纪律成文）
  *
  * git 隔离：夹具仓走 `tests/isolated-git.mjs` 挂具（`fixtureEnv` + `gitIn`，`git -C` 定位、
  * env 剥 `GIT_*`）—— 与被测探针（`git -C` + 剥 `GIT_*`）同一套定位语义，夹具读数与探针
@@ -363,10 +372,17 @@ try {
       docs.push(batchDoc)
       const candidateDoc = await assembleHandoffDocument(BODY, { cwd: repoDir, trackerReader: explodingReader })
       docs.push(candidateDoc)
-      if (!batchDoc.includes('票面回读') && !candidateDoc.includes('票面回读') && calls === 0) {
-        ok('T9c. 批次凭据 / 候选交接 → 回读节整节缺席且 reader 零调用（无 tracker 对象不造该节）')
+      // #1743 ② 证据面：批次凭据 + 正文**其它位置**（定向节之外）的 #<n> → 不造回读节、
+      // reader 零调用（#144 把扫描面收进定向节后此路径已修；本 arm 防回归）。
+      const bodyRefDoc = await assembleHandoffDocument(
+        `定向验证正文（批次凭据，正文别处引用 #999）。\n\n## 本会话任务（human 已定向）\n\n- verify-ticket\n- ${CREDENTIAL_FORMATS.batch}（.scratch/batch-state.md 在案）\n\n## 现场事实\n\n- 复用 #999 的机器（正文引用，不是本票）`,
+        { skill: 'implement', cwd: repoDir, trackerReader: explodingReader },
+      )
+      docs.push(bodyRefDoc)
+      if (!batchDoc.includes('票面回读') && !candidateDoc.includes('票面回读') && !bodyRefDoc.includes('票面回读') && calls === 0) {
+        ok('T9c. 批次凭据 / 候选交接 / 批次+正文别处引用 → 回读节整节缺席且 reader 零调用（无 tracker 对象不造该节）')
       } else {
-        bad('T9c. 无票号凭据面', JSON.stringify({ batch: batchDoc.includes('票面回读'), candidate: candidateDoc.includes('票面回读'), calls }))
+        bad('T9c. 无票号凭据面', JSON.stringify({ batch: batchDoc.includes('票面回读'), candidate: candidateDoc.includes('票面回读'), bodyRef: bodyRefDoc.includes('票面回读'), calls }))
       }
     }
     // T9d（#172 复审①）：gh 回读器的 env 过滤面——GIT_*（GIT_DIR/GIT_WORK_TREE 会劫持 gh
@@ -581,11 +597,165 @@ try {
       bad('T15. 执行面接线源码锚', `missing: ${missing.join(', ')}`)
     }
   }
+  // ── T16（#1743 ①）：正文手写工具自产节 → 响亮拒绝（双节并存的根因面）────────────
+  // 判据：4 个正典标题 + 4 个裸基名（`## 环境快照` 等）逐条被拒、错误信息点名标题与修法；
+  // 定向节内出现同样拒绝（拒绝发生在凭据门之前/同层，不建子会话）；反向：围栏代码块内
+  // 的引用示例、作者自有标题（`## 现场事实（本会话产生）`）不得误伤。
+  {
+    const canonTitles = [
+      '环境快照（起手式验证）',
+      '产物清单（子会话逐条机械校验）',
+      '票面回读（tracker 实读，#172）',
+      '交接边界（首轮必读）',
+    ]
+    const bareTitles = ['环境快照', '产物清单', '票面回读', '交接边界']
+    const failures = []
+    for (const title of [...canonTitles, ...bareTitles]) {
+      try {
+        await assembleHandoffDocument(`候选交接验证正文。\n\n## ${title}\n\n- 作者手写（应被拒绝）\n`, { cwd: repoDir })
+        failures.push(`${title}: NOT-REJECTED`)
+      } catch (error) {
+        const msg = String(error?.message ?? error)
+        if (!msg.includes(`「## ${title}」`) || !msg.includes('修法') || !msg.includes('#1743')) {
+          failures.push(`${title}: message lacks name/fix (#1743): ${msg.slice(0, 100)}`)
+        }
+      }
+    }
+    // 定向节内手写节：也拒绝（凭据/定向门同层之前）
+    try {
+      await assembleHandoffDocument(
+        '定向验证正文。\n\n## 本会话任务（human 已定向）\n\n- verify-ticket\n- 凭据：#170（已落票）\n\n## 环境快照（起手式验证）\n\n- 手写\n',
+        { skill: 'implement', cwd: repoDir, trackerReader: async () => ({ ok: false, reason: '（T16）不应回读' }) },
+      )
+      failures.push('directed-section: NOT-REJECTED')
+    } catch (error) {
+      if (!String(error?.message ?? error).includes('环境快照（起手式验证）')) failures.push(`directed-section: wrong error ${String(error?.message ?? error).slice(0, 100)}`)
+    }
+    // 反向：围栏引用示例 + 自有标题不误伤
+    let control = null
+    try {
+      control = await assembleHandoffDocument(
+        '候选交接验证正文。\n\n## 现场事实（本会话产生）\n\n- 沿用上份交接；下例只在围栏里引用标题。\n\n```\n## 环境快照（起手式验证）\n- 引用示例（围栏内，不是本正文的节）\n```\n',
+        { cwd: repoDir },
+      )
+    } catch (error) {
+      failures.push(`false-positive: fenced quote / own heading rejected (${String(error?.message ?? error).slice(0, 120)})`)
+    }
+    const pass = failures.length === 0 && control !== null && control.includes('## 现场事实（本会话产生）')
+    if (pass) {
+      ok('T16. #1743 ① 手写工具自产节（4 正典标题 + 4 裸基名 + 定向节内）→ 响亮拒绝点名标题/修法；围栏引用示例与自有标题不误伤（反向）')
+    } else {
+      bad('T16. #1743 ① 手写工具节拒绝', JSON.stringify({ failures }))
+    }
+  }
+
+  // ── T17（#1743 ②）：批次凭据的本票票号解析（显式标记 > 唯一引用 > 多引用不猜）──────
+  // 批AF #1560 形态：定向节先写「上票结束点 #1728」再写本票 #1560——旧「第一个 #<n>」
+  // 把 #1728 顶着 tracker 实值背书。现行判定：凭据行票号 > `本票：#<n>` 标记 > 唯一引用 >
+  // 多引用**不猜**（整节缺席 + 未核信号点名候选）。
+  {
+    const readTickets = []
+    const reader = async (t) => {
+      readTickets.push(t)
+      return { ok: true, fields: { number: t, title: `在办票 ${t}（fixture）`, state: 'OPEN', labels: 'l', url: `https://tracker.invalid/${t}` } }
+    }
+    const batchBody = (lines) => `定向验证正文（批次凭据解析）。\n\n## 本会话任务（human 已定向）\n\n- ${CREDENTIAL_FORMATS.batch}（.scratch/batch-state.md 在案）\n${lines}`
+
+    // 17a 显式本票标记 > 更早的关联票引用（#1560 实锤形态）
+    readTickets.length = 0
+    const doc17a = await assembleHandoffDocument(
+      batchBody('- 上票结束点：#1728（已关，仅作上下文）\n- 本票：#1560 实施 v2 缺陷族'),
+      { skill: 'implement', cwd: repoDir, trackerReader: reader },
+    )
+    docs.push(doc17a)
+    const sec17a = sectionOf(doc17a, '票面回读（tracker 实读，#172）')
+    const a = readTickets.length === 1 && readTickets[0] === '1560'
+      && sec17a.includes('- 票号: #1560') && !sec17a.includes('1728')
+
+    // 17b 无标记 + 多引用 → 不猜：无回读节、reader 零调用、未核信号点名候选 + 本票修法
+    readTickets.length = 0
+    const signals17b = []
+    const doc17b = await assembleHandoffDocument(
+      batchBody('- 上票结束点：#1728（已关）\n- 本票任务：#1560 实施'),
+      { skill: 'implement', cwd: repoDir, trackerReader: reader, ticketGuardSignals: signals17b },
+    )
+    docs.push(doc17b)
+    const unv17b = signals17b.find((s) => s?.kind === 'ticketCheckUnverified')
+    const reason17b = String(unv17b?.reason ?? '')
+    const b = readTickets.length === 0 && !doc17b.includes('票面回读') && unv17b?.ticket === undefined
+      && reason17b.includes('#1728') && reason17b.includes('#1560')
+      && reason17b.includes('本票') && reason17b.includes('不猜')
+
+    // 17c 批次凭据 + 正文其它位置引用（定向节之外）→ 不造回读节（#144 修复面防回归）
+    readTickets.length = 0
+    const signals17c = []
+    const doc17c = await assembleHandoffDocument(
+      `正文引用 #999。\n\n## 本会话任务（human 已定向）\n\n- ${CREDENTIAL_FORMATS.batch}（.scratch/batch-state.md 在案）\n\n## 现场事实\n\n- 复用 #999 的机器`,
+      { skill: 'implement', cwd: repoDir, trackerReader: reader, ticketGuardSignals: signals17c },
+    )
+    docs.push(doc17c)
+    const unv17c = signals17c.find((s) => s?.kind === 'ticketCheckUnverified')
+    const c = readTickets.length === 0 && !doc17c.includes('票面回读')
+      && String(unv17c?.reason ?? '').includes('无单票对象')
+
+    // 17d 唯一引用仍解析；且 markdown 标题行（### 144 相关链接）不参与引用扫描
+    // （#144 复审① 数字标题误命中的收敛面）
+    readTickets.length = 0
+    const doc17d = await assembleHandoffDocument(
+      batchBody('### 144 相关链接（标题行，不是本票）\n- 延续 #146 的收尾'),
+      { skill: 'implement', cwd: repoDir, trackerReader: reader },
+    )
+    docs.push(doc17d)
+    const d = readTickets.length === 1 && readTickets[0] === '146'
+
+    const pass = a && b && c && d
+    if (pass) {
+      ok('T17. #1743 ② 批次凭据本票解析：显式「本票：#<n>」> 唯一引用 > 多引用不猜（缺席+未核点名候选）；正文别处引用不参与、标题行不误命中', '17a=#1560 17b=不猜 17d=#146')
+    } else {
+      bad('T17. #1743 ② 批次凭据票号解析', JSON.stringify({ a, b, c, d, readTickets: readTickets.slice(), reason17b }))
+    }
+  }
+
+  // ── T18（#1743 ③）：产物清单 sha256 = 生成时刻现算（跨代 arm）────────────────────
+  // #168 已把哈希改成生成时对声明 path 现算；本 arm 用**跨代**读数防回归：生成 → 改文件 →
+  // 再生成，两次哈希必须不同且第二次 = 独立现算的**当前**值（旧值缓存/快照时点值的形态）。
+  {
+    const freshFile = join(repoDir, 'fresh-artifact.txt')
+    writeFileSync(freshFile, 'generation-1\n')
+    const doc18a = await assembleHandoffDocument('候选交接验证正文。\n\n## 未验面\n\n- 无', { cwd: repoDir, artifacts: ['fresh-artifact.txt'] })
+    const shaA = (sectionOf(doc18a, '产物清单（子会话逐条机械校验）').match(/sha256:([0-9a-f]{64})/) ?? [])[1]
+    const indepA = sha256Of(freshFile)
+    writeFileSync(freshFile, 'generation-2-different-content\n')
+    const doc18b = await assembleHandoffDocument('候选交接验证正文。\n\n## 未验面\n\n- 无', { cwd: repoDir, artifacts: ['fresh-artifact.txt'] })
+    const shaB = (sectionOf(doc18b, '产物清单（子会话逐条机械校验）').match(/sha256:([0-9a-f]{64})/) ?? [])[1]
+    const indepB = sha256Of(freshFile)
+    docs.push(doc18a, doc18b)
+    const pass = shaA !== undefined && shaB !== undefined && shaA === indepA && shaB === indepB && shaA !== shaB
+    if (pass) {
+      ok('T18. #1743 ③ 产物清单 sha256 跨代现算：gen1=旧值 / 改文件后 gen2=现值（两代不同 + 各自 = 独立现算）', `${shaA.slice(0, 12)}… → ${shaB.slice(0, 12)}…`)
+    } else {
+      bad('T18. #1743 ③ 产物清单哈希取旧值', JSON.stringify({ shaA, indepA, shaB, indepB }))
+    }
+  }
+
+  // ── T19（#1743 ④）：交接边界承载「断言 → 现查命令 + 读数」写数纪律（布景断言面）───
+  {
+    const ruleLine = HANDOFF_BOUNDARY.find((l) => l.includes('「断言 → 现查命令 + 读数」'))
+    const assembled = await assembleHandoffDocument('候选交接验证正文。\n\n## 未验面\n\n- 无', { cwd: repoDir })
+    docs.push(assembled)
+    const pass = ruleLine !== undefined && ruleLine.includes('未核') && ruleLine.includes('裸断言')
+      && assembled.includes(ruleLine)
+    if (pass) {
+      ok('T19. #1743 ④ 交接边界含布景断言读数纪律（断言 → 现查命令 + 读数；无读数标「未核」）+ 工具产出携带该行')
+    } else {
+      bad('T19. #1743 ④ 交接边界断言读数纪律', JSON.stringify({ ruleLine: ruleLine?.slice(0, 120), carried: ruleLine !== undefined && assembled.includes(ruleLine) }))
+    }
+  }
 } finally {
   // 只删本守卫自建的 mkdtemp 路径（home 安全判据：删除目标 = 本条命令自己建出来的路径）
   rmSync(tmpRoot, { recursive: true, force: true, maxRetries: 3 })
 }
 
-console.log('\n=== HANDOFF-TOOL VERIFY (T0–T15) ===')
+console.log('\n=== HANDOFF-TOOL VERIFY (T0–T19) ===')
 console.log(results.join('\n'))
 process.exit(results.some((r) => r.startsWith('  ✗')) ? 1 : 0)
