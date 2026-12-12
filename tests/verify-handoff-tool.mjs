@@ -35,11 +35,13 @@
  *   T15 #144 执行面接线源码锚（handedOff 探针 / 信号收集 / 记忆 add / 字段文本映射 /
  *       sidebar 消费）；⚠ declare：真执行面（真挂具、记忆跨调用、Track A）不在本守卫
  *       断言面——接线由锚 + T10–T14 真函数注入面组合钉住，显式声明
- *   T16 #1743 ① 正文手写工具自产节（4 正典标题 + 4 裸基名 + 定向节内）→ 响亮拒绝点名
- *       标题/修法；反向：围栏代码块内引用示例与作者自有标题不误伤
- *   T17 #1743 ② 批次凭据本票票号解析：显式 `本票：#<n>` > 定向节唯一 `#<n>` 引用 >
- *       多引用不猜（回读节缺席 + 未核信号点名候选）；正文别处引用不参与（#144 面防回归）、
- *       标题行不误命中（#144 复审① 收敛）
+ *   T16 #1743 ① 正文手写工具自产节（4 正典标题 + 4 裸基名 + H3 + 正典前缀后缀变体 +
+ *       定向节内）→ 响亮拒绝点名标题/修法；反向：围栏（含 4 反引号嵌套）、缩进码块、
+ *       行内代码里的引用示例与作者自有近似标题（`## 环境快照核对结果`）不误伤
+ *   T17 #1743 ② R1 票号解析：显式 `本票：#<n>` 标记压过陈旧凭据行；**批次凭据 = 无单票
+ *       对象**（即使定向节只有唯一 `#<n>` 引用或带标记也不猜，回读节缺席 + 未核）；
+ *       行锚凭据行不误抓前缀文字（「上票凭据：#1728」不是凭据行）；多引用不猜；
+ *       代码区（围栏 4 反引号/缩进/行内）里的票号与标记不进判据
  *   T18 #1743 ③ 产物清单 sha256 跨代现算：生成 → 改文件 → 再生成，两代哈希不同且各自 =
  *       独立现算（#168 已修，本 arm 防回归）
  *   T19 #1743 ④ 交接边界含布景断言读数纪律（断言 → 现查命令 + 读数；无读数标「未核」）
@@ -476,8 +478,8 @@ try {
     }
 
     // T13（AC③ + brief 提取优先级）：未核不阻断——reader 失败 → ticketCheckUnverified
-    // （带票号与原因）；批次凭据 / 候选 → unverified（提取不到）且 reader 零调用；
-    // 提取优先级 = 凭据行 > 定向节内第一个 #<n> 引用。
+    // （带票号与原因）；批次凭据 / 候选 → unverified 且 reader 零调用；
+    // 提取优先级 = 行锚凭据行 > 定向节内引用（R1：批次凭据无单票对象，不按引用猜）。
     {
       const signals13a = []
       const doc13a = await assembleHandoffDocument(directedBody(143), { skill: 'implement', cwd: repoDir, trackerReader: async () => ({ ok: false, reason: '（T13）gh 不可达' }), ticketGuardSignals: signals13a })
@@ -508,13 +510,16 @@ try {
         { skill: 'implement', cwd: repoDir, trackerReader: async (t) => { seen13d.push(t); return { ok: true, fields: { number: t, title: 't', state: 'OPEN', labels: 'l', url: 'u' } } }, ticketGuardSignals: [] },
       )
       docs.push(doc13d)
-      // 13e 批次凭据 + 定向节内引用 #146 → 退而扫定向节命中 146（reader 被调且票号正确）
+      // 13e 批次凭据 + 定向节内唯一引用 #146 → **无单票对象**：不按引用猜票（R1 spec B），
+      //     reader 零调用、回读节缺席、未核原因点名批次定向。
       const seen13e = []
+      const signals13e = []
       const doc13e = await assembleHandoffDocument(
         `定向验证正文。\n\n## 本会话任务（human 已定向）\n\n- ${CREDENTIAL_FORMATS.batch}（.scratch/batch-state.md 在案）\n- 延续 #146 的收尾`,
-        { skill: 'implement', cwd: repoDir, trackerReader: async (t) => { seen13e.push(t); return { ok: true, fields: { number: t, title: 't', state: 'OPEN', labels: 'l', url: 'u' } } }, ticketGuardSignals: [] },
+        { skill: 'implement', cwd: repoDir, trackerReader: async (t) => { seen13e.push(t); return { ok: true, fields: { number: t, title: 't', state: 'OPEN', labels: 'l', url: 'u' } } }, ticketGuardSignals: signals13e },
       )
       docs.push(doc13e)
+      const unv13e = signals13e.find((s) => s?.kind === 'ticketCheckUnverified')
 
       const pass = unv?.ticket === '143' && String(unv?.reason).includes('（T13）gh 不可达')
         && fields13a.ticketCheckUnverified === String(unv?.reason) && !('ticketClosed' in fields13a)
@@ -522,11 +527,11 @@ try {
         && calls13b === 0 && signals13b.length === 1 && unv13b?.ticket === undefined && String(unv13b?.reason).includes('无单票对象')
         && calls13c === 0 && signals13c.length === 1 && String(unv13c?.reason).includes('无定向节')
         && seen13d.length === 1 && seen13d[0] === '145'
-        && seen13e.length === 1 && seen13e[0] === '146'
+        && seen13e.length === 0 && !doc13e.includes('票面回读') && String(unv13e?.reason ?? '').includes('批次定向无单票对象')
       if (pass) {
-        ok('T13. 未核不阻断（AC③）：reader 失败 → unverified 带票号原因（字段+「未核…不阻断」文本行）；批次/候选 → unverified（提取不到）且 reader 零调用；提取 = 凭据行优先、退而定向节扫 #<n>')
+        ok('T13. 未核不阻断（AC③）：reader 失败 → unverified 带票号原因（字段+「未核…不阻断」文本行）；批次（含唯一引用）/候选 → unverified 且 reader 零调用；提取 = 行锚凭据行优先于节内引用')
       } else {
-        bad('T13. 未核与提取优先级', JSON.stringify({ unv, fields13a, lines13a, calls13b, unv13b, calls13c, unv13c, seen13d, seen13e }))
+        bad('T13. 未核与提取优先级', JSON.stringify({ unv, fields13a, lines13a, calls13b, unv13b, calls13c, unv13c, seen13d, seen13e, unv13e }))
       }
     }
   }
@@ -598,19 +603,26 @@ try {
     }
   }
   // ── T16（#1743 ①）：正文手写工具自产节 → 响亮拒绝（双节并存的根因面）────────────
-  // 判据：4 个正典标题 + 4 个裸基名（`## 环境快照` 等）逐条被拒、错误信息点名标题与修法；
-  // 定向节内出现同样拒绝（拒绝发生在凭据门之前/同层，不建子会话）；反向：围栏代码块内
-  // 的引用示例、作者自有标题（`## 现场事实（本会话产生）`）不得误伤。
+  // 判据：正典标题 / 裸基名 / H3 变体 / 正典前缀后缀变体 / 裸基名+非字母数字后缀 逐条被拒，
+  // 错误信息点名标题与修法；定向节内同样拒绝（拒绝发生在凭据门之前/同层，不建子会话）。
+  // 反向（R1 复审 P5–P8）：围栏（含 4 反引号嵌套）、缩进码块、行内代码里的标题引用，以及
+  // 作者自有近似标题（`## 环境快照核对结果`）不得误伤。
   {
-    const canonTitles = [
+    const rejectTitles = [
       '环境快照（起手式验证）',
       '产物清单（子会话逐条机械校验）',
       '票面回读（tracker 实读，#172）',
       '交接边界（首轮必读）',
+      '环境快照',
+      '产物清单',
+      '票面回读',
+      '交接边界',
+      '环境快照（起手式验证）旧版', // 正典前缀 + 后缀变体（R1 P5–P8）
+      '交接边界（首轮必读）补注',
+      '环境快照（作者手填）', // 裸基名 + 非字母数字后缀
     ]
-    const bareTitles = ['环境快照', '产物清单', '票面回读', '交接边界']
     const failures = []
-    for (const title of [...canonTitles, ...bareTitles]) {
+    for (const title of rejectTitles) {
       try {
         await assembleHandoffDocument(`候选交接验证正文。\n\n## ${title}\n\n- 作者手写（应被拒绝）\n`, { cwd: repoDir })
         failures.push(`${title}: NOT-REJECTED`)
@@ -620,6 +632,13 @@ try {
           failures.push(`${title}: message lacks name/fix (#1743): ${msg.slice(0, 100)}`)
         }
       }
+    }
+    // H3 变体（工具节写作 ###）同样拒绝（R1 P5–P8 可判定形态）
+    try {
+      await assembleHandoffDocument('候选交接验证正文。\n\n### 环境快照（起手式验证）\n\n- 手写\n', { cwd: repoDir })
+      failures.push('H3-canonical: NOT-REJECTED')
+    } catch (error) {
+      if (!String(error?.message ?? error).includes('「## 环境快照（起手式验证）」')) failures.push(`H3-canonical: wrong error ${String(error?.message ?? error).slice(0, 100)}`)
     }
     // 定向节内手写节：也拒绝（凭据/定向门同层之前）
     try {
@@ -631,40 +650,47 @@ try {
     } catch (error) {
       if (!String(error?.message ?? error).includes('环境快照（起手式验证）')) failures.push(`directed-section: wrong error ${String(error?.message ?? error).slice(0, 100)}`)
     }
-    // 反向：围栏引用示例 + 自有标题不误伤
-    let control = null
-    try {
-      control = await assembleHandoffDocument(
-        '候选交接验证正文。\n\n## 现场事实（本会话产生）\n\n- 沿用上份交接；下例只在围栏里引用标题。\n\n```\n## 环境快照（起手式验证）\n- 引用示例（围栏内，不是本正文的节）\n```\n',
-        { cwd: repoDir },
-      )
-    } catch (error) {
-      failures.push(`false-positive: fenced quote / own heading rejected (${String(error?.message ?? error).slice(0, 120)})`)
+    // 反向：代码区里的标题引用 + 作者自有近似标题不误伤（R1 P5–P8）
+    const controls = [
+      '候选交接验证正文。\n\n## 现场事实（本会话产生）\n\n- 沿用上份交接；下例只在围栏里引用标题。\n\n```\n## 环境快照（起手式验证）\n- 引用示例（围栏内）\n```\n',
+      '候选交接验证正文。\n\n## 现场事实（本会话产生）\n\n````\n```\n## 环境快照（起手式验证）\n```\n````\n',
+      '候选交接验证正文。\n\n## 现场事实（本会话产生）\n\n     ## 环境快照（起手式验证）\n',
+      '候选交接验证正文。\n\n## 现场事实（本会话产生）\n\n- 上一节曾叫 `## 环境快照（起手式验证）`（行内代码示例）\n',
+      '候选交接验证正文。\n\n## 环境快照核对结果\n\n- 作者自有小节（裸基名 + 汉字继续 → 不误判）\n',
+    ]
+    for (const bodyText of controls) {
+      try {
+        await assembleHandoffDocument(bodyText, { cwd: repoDir })
+      } catch (error) {
+        failures.push(`false-positive: ${bodyText.slice(-70).replace(/\n/g, '⏎')} rejected (${String(error?.message ?? error).slice(0, 120)})`)
+      }
     }
-    const pass = failures.length === 0 && control !== null && control.includes('## 现场事实（本会话产生）')
+    const pass = failures.length === 0
     if (pass) {
-      ok('T16. #1743 ① 手写工具自产节（4 正典标题 + 4 裸基名 + 定向节内）→ 响亮拒绝点名标题/修法；围栏引用示例与自有标题不误伤（反向）')
+      ok('T16. #1743 ① 手写工具自产节（4 正典 + 4 裸基名 + H3 + 后缀变体 + 定向节内）→ 响亮拒绝点名标题/修法；围栏（含 4 反引号）/缩进码块/行内代码/自有近似标题不误伤（反向）')
     } else {
       bad('T16. #1743 ① 手写工具节拒绝', JSON.stringify({ failures }))
     }
   }
 
-  // ── T17（#1743 ②）：批次凭据的本票票号解析（显式标记 > 唯一引用 > 多引用不猜）──────
-  // 批AF #1560 形态：定向节先写「上票结束点 #1728」再写本票 #1560——旧「第一个 #<n>」
-  // 把 #1728 顶着 tracker 实值背书。现行判定：凭据行票号 > `本票：#<n>` 标记 > 唯一引用 >
-  // 多引用**不猜**（整节缺席 + 未核信号点名候选）。
+  // ── T17（#1743 ② R1）：票号解析——本票标记 > 行锚凭据 > 唯一引用；批次凭据无单票对象 ──
+  // 批AF #1560 形态：陈旧凭据行（「上票凭据：#1728」）+ 本票标记（「本票：#1560」）→ 回读
+  // #1560（标记优先，R1 Q1）；**批次凭据 = 批任务宣告，无单票对象** → 即使定向节只有唯一
+  // `#<n>` 引用也**不得**猜票（spec B，票面缺陷 ② 原始形态）；代码块/缩进码块/行内代码里的
+  // 票号与「本票」标记不进判据（R1 Q3）。
   {
     const readTickets = []
     const reader = async (t) => {
       readTickets.push(t)
       return { ok: true, fields: { number: t, title: `在办票 ${t}（fixture）`, state: 'OPEN', labels: 'l', url: `https://tracker.invalid/${t}` } }
     }
-    const batchBody = (lines) => `定向验证正文（批次凭据解析）。\n\n## 本会话任务（human 已定向）\n\n- ${CREDENTIAL_FORMATS.batch}（.scratch/batch-state.md 在案）\n${lines}`
+    const directed = (lines) => `定向验证正文（票号解析）。\n\n## 本会话任务（human 已定向）\n\n${lines}`
+    const batchLines = `- ${CREDENTIAL_FORMATS.batch}（.scratch/batch-state.md 在案）`
 
-    // 17a 显式本票标记 > 更早的关联票引用（#1560 实锤形态）
+    // 17a 陈旧票号凭据行（#1728 = 上票结束点）+ 本票标记 → 标记胜（旧行为会回读 #1728）
     readTickets.length = 0
     const doc17a = await assembleHandoffDocument(
-      batchBody('- 上票结束点：#1728（已关，仅作上下文）\n- 本票：#1560 实施 v2 缺陷族'),
+      directed('- 凭据：#1728（上票结束点，陈旧，仅作上下文）\n- 本票：#1560 实施 v2 缺陷族'),
       { skill: 'implement', cwd: repoDir, trackerReader: reader },
     )
     docs.push(doc17a)
@@ -672,47 +698,69 @@ try {
     const a = readTickets.length === 1 && readTickets[0] === '1560'
       && sec17a.includes('- 票号: #1560') && !sec17a.includes('1728')
 
-    // 17b 无标记 + 多引用 → 不猜：无回读节、reader 零调用、未核信号点名候选 + 本票修法
+    // 17b 批次凭据 + 非行锚「上票凭据：#1728」+ 唯一引用 #1560 → 仍无单票对象、reader 零调用
     readTickets.length = 0
     const signals17b = []
     const doc17b = await assembleHandoffDocument(
-      batchBody('- 上票结束点：#1728（已关）\n- 本票任务：#1560 实施'),
+      directed(`${batchLines}\n- 上票凭据：#1728（陈旧）\n- 延续 #1560 的收尾`),
       { skill: 'implement', cwd: repoDir, trackerReader: reader, ticketGuardSignals: signals17b },
     )
     docs.push(doc17b)
     const unv17b = signals17b.find((s) => s?.kind === 'ticketCheckUnverified')
-    const reason17b = String(unv17b?.reason ?? '')
-    const b = readTickets.length === 0 && !doc17b.includes('票面回读') && unv17b?.ticket === undefined
-      && reason17b.includes('#1728') && reason17b.includes('#1560')
-      && reason17b.includes('本票') && reason17b.includes('不猜')
+    const b = readTickets.length === 0 && !doc17b.includes('票面回读')
+      && String(unv17b?.reason ?? '').includes('批次定向无单票对象')
 
-    // 17c 批次凭据 + 正文其它位置引用（定向节之外）→ 不造回读节（#144 修复面防回归）
+    // 17c 非行锚凭据不当凭据行（「上票凭据：#1728」不是本票凭据）+ 不认识的凭据格式 →
+    //     回退引用扫描命中两个票号 → 不猜（不静默选第一个）
     readTickets.length = 0
     const signals17c = []
     const doc17c = await assembleHandoffDocument(
-      `正文引用 #999。\n\n## 本会话任务（human 已定向）\n\n- ${CREDENTIAL_FORMATS.batch}（.scratch/batch-state.md 在案）\n\n## 现场事实\n\n- 复用 #999 的机器`,
+      directed('凭据：见批台账\n- 上票凭据：#1728（陈旧）\n- 延续 #1560 的收尾'),
       { skill: 'implement', cwd: repoDir, trackerReader: reader, ticketGuardSignals: signals17c },
     )
     docs.push(doc17c)
     const unv17c = signals17c.find((s) => s?.kind === 'ticketCheckUnverified')
     const c = readTickets.length === 0 && !doc17c.includes('票面回读')
-      && String(unv17c?.reason ?? '').includes('无单票对象')
+      && String(unv17c?.reason ?? '').includes('#1728') && String(unv17c?.reason ?? '').includes('#1560')
 
-    // 17d 唯一引用仍解析；且 markdown 标题行（### 144 相关链接）不参与引用扫描
-    // （#144 复审① 数字标题误命中的收敛面）
+    // 17d 不认识的凭据格式 + 唯一引用 #146（标题行不参与）→ 兜底解析 146
     readTickets.length = 0
     const doc17d = await assembleHandoffDocument(
-      batchBody('### 144 相关链接（标题行，不是本票）\n- 延续 #146 的收尾'),
+      directed('凭据：见批台账\n### 144 相关链接（标题行，不是本票）\n- 延续 #146 的收尾'),
       { skill: 'implement', cwd: repoDir, trackerReader: reader },
     )
     docs.push(doc17d)
     const d = readTickets.length === 1 && readTickets[0] === '146'
 
-    const pass = a && b && c && d
+    // 17e 代码区里的票号/标记不进判据：围栏（含 4 反引号）、缩进码块、行内代码
+    readTickets.length = 0
+    const signals17e = []
+    const doc17e = await assembleHandoffDocument(
+      directed('凭据：见批台账\n- 围栏示例：\n\n````\n```\n#1728\n```\n````\n\n     #1959\n- 行内示例：`#999` 与 `本票：#888`'),
+      { skill: 'implement', cwd: repoDir, trackerReader: reader, ticketGuardSignals: signals17e },
+    )
+    docs.push(doc17e)
+    const unv17e = signals17e.find((s) => s?.kind === 'ticketCheckUnverified')
+    const e = readTickets.length === 0 && !doc17e.includes('票面回读')
+      && String(unv17e?.reason ?? '').includes('无单票对象')
+
+    // 17f 批次凭据 + 本票标记 → 批次仍 = 无单票对象（R1 拍板：批次不按标记回读）
+    readTickets.length = 0
+    const signals17f = []
+    const doc17f = await assembleHandoffDocument(
+      directed(`${batchLines}\n- 本票：#1560`),
+      { skill: 'implement', cwd: repoDir, trackerReader: reader, ticketGuardSignals: signals17f },
+    )
+    docs.push(doc17f)
+    const unv17f = signals17f.find((s) => s?.kind === 'ticketCheckUnverified')
+    const f = readTickets.length === 0 && !doc17f.includes('票面回读')
+      && String(unv17f?.reason ?? '').includes('批次定向无单票对象')
+
+    const pass = a && b && c && d && e && f
     if (pass) {
-      ok('T17. #1743 ② 批次凭据本票解析：显式「本票：#<n>」> 唯一引用 > 多引用不猜（缺席+未核点名候选）；正文别处引用不参与、标题行不误命中', '17a=#1560 17b=不猜 17d=#146')
+      ok('T17. #1743 ② R1 票号解析：陈旧凭据行 + 本票标记 → 回读 #1560；批次凭据（含唯一引用/标记）→ 无单票对象、reader 零调用；非行锚凭据不误判、多引用不猜、代码区示例不进判据', '17a=#1560 17b/f=批次 17c=不猜 17d=#146 17e=代码区')
     } else {
-      bad('T17. #1743 ② 批次凭据票号解析', JSON.stringify({ a, b, c, d, readTickets: readTickets.slice(), reason17b }))
+      bad('T17. #1743 ② R1 票号解析', JSON.stringify({ a, b, c, d, e, f, readTickets: readTickets.slice(), reasons: [unv17b, unv17c, unv17e, unv17f].map((s) => s?.reason) }))
     }
   }
 
